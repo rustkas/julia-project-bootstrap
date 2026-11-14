@@ -1,10 +1,18 @@
 module JuliaProjectBootstrap
 
-export version, greet
+using TOML
+using UUIDs
 
 const VERSION = v"0.1.0"
 
-version() = VERSION
-greet() = "JuliaProjectBootstrap is ready!"
+include("Validation.jl")
+include("ProjectSpec.jl")
+include("ProjectTemplates.jl")
+include("ProjectGenerator.jl")
 
-end
+export version, ProjectSpec, validate_name, validate_destination,
+       create_project, verify_project
+
+version() = VERSION
+
+end # module
