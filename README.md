@@ -2,6 +2,8 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
+**Latest release: v0.4.0** — see [Roadmap](#roadmap) for details.
+
 `JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
 documentation, and benchmarks environments, and a working CLI. It does
@@ -338,10 +340,12 @@ julia release.jl 0.4.0 "Benchmarks Environment" --test
 
 The script:
 
-- requires that the working tree is clean (`--allow-dirty` bypasses this);
+- requires that the working tree is clean (`--allow-dirty` bypasses this,
+  with a warning listing the dirty files);
 - requires that the new version is strictly greater than the current one;
 - requires that the tag `vX.Y.Z` does not already exist — the script
   aborts otherwise;
+- verifies that `const VERSION` exists before touching any file;
 - updates `Project.toml` (root and CLI), `const VERSION` in
   `src/JuliaProjectBootstrap.jl`, and runs `Pkg.resolve()` for all three
   environments;

@@ -287,7 +287,6 @@ using JuliaProjectBootstrap: parse_new_args
     end
 
     @testset "Integration: benchmarks environment" begin
-        @info "BENCHMARKS_ENV_TEST: entering"
         mktempdir() do parent
             spec = ProjectSpec("BenchProbe"; parent=parent)
             create_project(spec)
@@ -310,7 +309,6 @@ using JuliaProjectBootstrap: parse_new_args
             end
             @test occursin("benchmarks environment OK", out)
         end
-        @info "BENCHMARKS_ENV_TEST: leaving"
     end
 
     @testset "Integration: benchmarks run (opt-in)" begin
