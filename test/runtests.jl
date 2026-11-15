@@ -1,6 +1,7 @@
 using Test
 using TOML
 using JuliaProjectBootstrap
+using JuliaProjectBootstrap: parse_new_args
 
 @testset "JuliaProjectBootstrap" begin
 
@@ -33,6 +34,32 @@ using JuliaProjectBootstrap
             @test isabspath(spec.destination)
             @test !ispath(spec.destination)
         end
+    end
+
+    @testset "CLI argument parsing" begin
+        # Defaults
+        o = parse_new_args(["ThermoCalc"])
+        @test o.name == "ThermoCalc"
+        @test o.version == v"0.1.0"
+        @test !o.dry_run
+
+        # --version
+        o = parse_new_args(["ThermoCalc", "--version", "0.2.0"])
+        @test o.version == v"0.2.0"
+
+        # --path
+        o = parse_new_args(["ThermoCalc", "--path", "/tmp"])
+        @test o.parent == "/tmp"
+
+        # --dry-run
+        o = parse_new_args(["ThermoCalc", "--dry-run"])
+        @test o.dry_run
+
+        # Errors
+        @test_throws Exception parse_new_args(String[])
+        @test_throws Exception parse_new_args(["A", "B"])
+        @test_throws Exception parse_new_args(["A", "--version", "bad"])
+        @test_throws Exception parse_new_args(["A", "--unknown"])
     end
 
     @testset "Integration: create and verify" begin
@@ -106,7 +133,7 @@ using JuliaProjectBootstrap
             cli = joinpath(path, "bin", "thermocalc")
             cli_out = withenv(
                 "JULIA_LOAD_PATH" => nothing,
-                "JULIA_PROJECT"   => nothing,
+                "JULIA_PROJECT" => nothing,
             ) do
                 read(`$cli`, String)
             end
@@ -115,6 +142,36 @@ using JuliaProjectBootstrap
 
             # verify_project passes on the generated project
             @test verify_project(spec)
+        end
+    end
+
+       @testset "TEST_UUID resolves via Pkg" begin
+        mktempdir() do parent
+            spec = ProjectSpec("TestUUIDProbe"; parent=parent)
+            create_project(spec)
+
+            # Сгенерированный тестовый проект должен разрешаться Pkg:
+            # если TEST_UUID неверный, instantiate упадёт.
+            # Не вызываем Pkg.activate(".") — под Pkg.test() cwd родителя
+            # указывает на <generator>/test/, и "." активирует не тот проект.
+            # --project= уже активирует целевой проект при старте.
+            code = """
+            using Pkg
+            Pkg.instantiate()
+            """
+            withenv(
+                "JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing,
+            ) do
+                run(`$(Base.julia_cmd()) --startup-file=no --project=$(spec.destination) -e $code`)
+            end
+
+            manifest_path = joinpath(spec.destination, "Manifest.toml")
+            @test isfile(manifest_path)
+
+            manifest_content = read(manifest_path, String)
+            @test occursin("8dfed614-e22c-5e08-85e1-65c5234f0b40", manifest_content)
+            @test occursin("Test", manifest_content)
         end
     end
 

@@ -9,17 +9,31 @@ function print_help(io::IO = stdout)
     Generate new Julia packages.
 
     Usage:
-      julia-project-bootstrap new <ProjectName>
+      julia-project-bootstrap new <Name> [OPTIONS]
       julia-project-bootstrap --version
       julia-project-bootstrap --help
 
-    Commands:
-      new <ProjectName>    Create a new Julia package
-
     Options:
+      --path <DIR>         Destination directory (default: current directory)
+      --version <SEMVER>   Package version (default: 0.1.0)
+      --dry-run            Show what would be created without creating anything
       -h, --help           Show help
-      --version            Show version
+      --version            Show CLI version
     """)
+end
+
+function preview_project(spec::ProjectSpec)
+    println("Would create project at: ", spec.destination)
+    println("  name:    ", spec.name)
+    println("  uuid:    ", spec.uuid)
+    println("  version: ", spec.version)
+    println("  files:")
+    for f in ["Project.toml", "README.md", ".gitignore",
+              "src/$(spec.name).jl",
+              "test/Project.toml", "test/runtests.jl",
+              "bin/$(lowercase(spec.name))"]
+        println("    ", f)
+    end
 end
 
 function (@main)(args)
@@ -32,23 +46,35 @@ function (@main)(args)
     if command == "--version"
         println(JuliaProjectBootstrap.version()); return 0
     end
-    if command == "new"
-        length(args) == 2 || (println(stderr, "Usage: julia-project-bootstrap new <ProjectName>"); return 2)
-        name = args[2]
-        try
-            spec = ProjectSpec(name; parent=pwd())
-            path = create_project(spec)
-            println("Julia project created successfully:")
-            println(path)
-            return 0
-        catch err
-            print(stderr, "Error: "); showerror(stderr, err); println(stderr)
-            return 1
-        end
+    if command != "new"
+        println(stderr, "Unknown command: ", command)
+        println(stderr, "Use --help to see available commands.")
+        return 2
     end
-    println(stderr, "Unknown command: ", command)
-    println(stderr, "Use --help to see available commands.")
-    return 2
+
+    opts = try
+        parse_new_args(collect(String, args[2:end]))
+    catch err
+        print(stderr, "Error: "); showerror(stderr, err); println(stderr)
+        return 2
+    end
+
+    try
+        spec = ProjectSpec(opts.name; parent=opts.parent, version=opts.version)
+
+        if opts.dry_run
+            preview_project(spec)
+            return 0
+        end
+
+        path = create_project(spec)
+        println("Julia project created successfully:")
+        println(path)
+        return 0
+    catch err
+        print(stderr, "Error: "); showerror(stderr, err); println(stderr)
+        return 1
+    end
 end
 
 end # module
