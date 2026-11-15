@@ -37,25 +37,20 @@ using JuliaProjectBootstrap: parse_new_args
     end
 
     @testset "CLI argument parsing" begin
-        # Defaults
         o = parse_new_args(["ThermoCalc"])
         @test o.name == "ThermoCalc"
         @test o.version == v"0.1.0"
         @test !o.dry_run
 
-        # --version
         o = parse_new_args(["ThermoCalc", "--version", "0.2.0"])
         @test o.version == v"0.2.0"
 
-        # --path
         o = parse_new_args(["ThermoCalc", "--path", "/tmp"])
         @test o.parent == "/tmp"
 
-        # --dry-run
         o = parse_new_args(["ThermoCalc", "--dry-run"])
         @test o.dry_run
 
-        # Errors
         @test_throws Exception parse_new_args(String[])
         @test_throws Exception parse_new_args(["A", "B"])
         @test_throws Exception parse_new_args(["A", "--version", "bad"])
@@ -69,13 +64,11 @@ using JuliaProjectBootstrap: parse_new_args
     @testset "CLI --version disambiguation" begin
         cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
 
-        # Global --version prints the library version
         out = withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
             read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI --version`, String)
         end
         @test occursin(string(JuliaProjectBootstrap.version()), out)
 
-        # `new --version X` sets the generated package version, not the CLI version
         mktempdir() do parent
             out = withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
                 read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new VerProbe --path $parent --version 0.3.0`, String)
@@ -92,14 +85,13 @@ using JuliaProjectBootstrap: parse_new_args
             spec = ProjectSpec("ThermoCalc"; parent=parent)
             path = create_project(spec)
 
-            # Directories
             @test isdir(path)
             @test isdir(joinpath(path, "src"))
             @test isdir(joinpath(path, "test"))
             @test isdir(joinpath(path, "bin"))
             @test isdir(joinpath(path, "docs"))
+            @test isdir(joinpath(path, "benchmarks"))
 
-            # Files
             @test isfile(joinpath(path, "Project.toml"))
             @test isfile(joinpath(path, "README.md"))
             @test isfile(joinpath(path, ".gitignore"))
@@ -111,46 +103,59 @@ using JuliaProjectBootstrap: parse_new_args
             @test isfile(joinpath(path, "docs", "make.jl"))
             @test isfile(joinpath(path, "docs", "src", "index.md"))
             @test isfile(joinpath(path, "docs", "src", "api.md"))
+            @test isfile(joinpath(path, "benchmarks", "Project.toml"))
+            @test isfile(joinpath(path, "benchmarks", "runbenchmarks.jl"))
 
-            # CLI must be executable
             @test (filemode(joinpath(path, "bin", "thermocalc")) & 0o111) != 0
 
-            # Root Project.toml
             project = TOML.parsefile(joinpath(path, "Project.toml"))
             @test project["name"] == "ThermoCalc"
             @test project["version"] == "0.1.0"
             @test "test" in project["workspace"]["projects"]
             @test "docs" in project["workspace"]["projects"]
+            @test "benchmarks" in project["workspace"]["projects"]
             @test !haskey(project, "extras")
             @test !haskey(project, "targets")
+            @test !haskey(get(project, "deps", Dict()), "BenchmarkTools")
+            @test !haskey(get(project, "deps", Dict()), "Documenter")
+            @test !haskey(get(project, "deps", Dict()), "Test")
 
-            # Test project
             test_project = TOML.parsefile(joinpath(path, "test", "Project.toml"))
             @test haskey(test_project["deps"], "ThermoCalc")
             @test haskey(test_project["deps"], "Test")
             @test haskey(test_project["sources"], "ThermoCalc")
             @test test_project["sources"]["ThermoCalc"]["path"] == ".."
+            @test test_project["deps"]["ThermoCalc"] == string(spec.uuid)
+            @test test_project["deps"]["Test"] == "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
-            # Docs project
             docs_project = TOML.parsefile(joinpath(path, "docs", "Project.toml"))
             @test haskey(docs_project["deps"], "Documenter")
             @test haskey(docs_project["deps"], "ThermoCalc")
             @test haskey(docs_project["sources"], "ThermoCalc")
             @test docs_project["sources"]["ThermoCalc"]["path"] == ".."
+            @test docs_project["deps"]["Documenter"] == "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+            @test docs_project["deps"]["ThermoCalc"] == string(spec.uuid)
 
-            # Source module
+            bench_project = TOML.parsefile(joinpath(path, "benchmarks", "Project.toml"))
+            @test haskey(bench_project["deps"], "BenchmarkTools")
+            @test haskey(bench_project["deps"], "ThermoCalc")
+            @test haskey(bench_project["sources"], "ThermoCalc")
+            @test bench_project["sources"]["ThermoCalc"]["path"] == ".."
+            @test bench_project["deps"]["BenchmarkTools"] == "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+            @test bench_project["deps"]["ThermoCalc"] == string(spec.uuid)
+
             source = read(joinpath(path, "src", "ThermoCalc.jl"), String)
             @test occursin("module ThermoCalc", source)
             @test occursin("greet()", source)
             @test occursin("Hello from ThermoCalc!", source)
+            @test occursin("square(", source)
 
-            # Test file
             test_source = read(joinpath(path, "test", "runtests.jl"), String)
             @test occursin("using Test", test_source)
             @test occursin("using ThermoCalc", test_source)
             @test occursin("=== nothing", test_source)
+            @test occursin("square(3)", test_source)
 
-            # Docs files
             make_source = read(joinpath(path, "docs", "make.jl"), String)
             @test occursin("using Documenter", make_source)
             @test occursin("makedocs", make_source)
@@ -161,18 +166,27 @@ using JuliaProjectBootstrap: parse_new_args
 
             index_source = read(joinpath(path, "docs", "src", "index.md"), String)
             @test occursin("# ThermoCalc", index_source)
+            @test occursin("square(3)", index_source)
 
             api_source = read(joinpath(path, "docs", "src", "api.md"), String)
             @test occursin("@docs", api_source)
+            @test occursin("square", api_source)
 
-            # Module loads, greet() returns nothing
+            bench_source = read(joinpath(path, "benchmarks", "runbenchmarks.jl"), String)
+            @test occursin("using BenchmarkTools", bench_source)
+            @test occursin("using ThermoCalc", bench_source)
+            @test occursin("x = 2", bench_source)
+            @test occursin("@benchmark", bench_source)
+            @test occursin("square", bench_source)
+            @test occursin("BENCHMARK_COMPLETED", bench_source)
+
             code_load = """
             using ThermoCalc
             @assert ThermoCalc.greet() === nothing
+            @assert ThermoCalc.square(3) == 9
             """
             run(`$(Base.julia_cmd()) --startup-file=no --project=$path -e $code_load`)
 
-            # greet() prints the expected line
             code_greet = "using ThermoCalc; ThermoCalc.greet()"
             greet_out = read(
                 `$(Base.julia_cmd()) --startup-file=no --project=$path -e $code_greet`,
@@ -180,9 +194,6 @@ using JuliaProjectBootstrap: parse_new_args
             )
             @test occursin("Hello from ThermoCalc!", greet_out)
 
-            # CLI runs and produces the expected output.
-            # Pkg.test() restricts JULIA_LOAD_PATH for isolation,
-            # so unset it for the subprocess to get default @stdlib.
             cli = joinpath(path, "bin", "thermocalc")
             cli_out = withenv(
                 "JULIA_LOAD_PATH" => nothing,
@@ -193,7 +204,6 @@ using JuliaProjectBootstrap: parse_new_args
             @test occursin("ThermoCalc started!", cli_out)
             @test occursin("Hello from ThermoCalc!", cli_out)
 
-            # verify_project passes on the generated project
             @test verify_project(spec)
         end
     end
@@ -203,11 +213,6 @@ using JuliaProjectBootstrap: parse_new_args
             spec = ProjectSpec("TestUUIDProbe"; parent=parent)
             create_project(spec)
 
-            # Сгенерированный тестовый проект должен разрешаться Pkg:
-            # если TEST_UUID неверный, instantiate упадёт.
-            # Не вызываем Pkg.activate(".") — под Pkg.test() cwd родителя
-            # указывает на <generator>/test/, и "." активирует не тот проект.
-            # --project= уже активирует целевой проект при старте.
             code = """
             using Pkg
             Pkg.instantiate()
@@ -233,9 +238,6 @@ using JuliaProjectBootstrap: parse_new_args
             spec = ProjectSpec("DocsProbe"; parent=parent)
             create_project(spec)
 
-            # Verify the docs sub-environment resolves and both packages load.
-            # This is the fast contract: docs/Project.toml is valid, Documenter
-            # and the parent package are reachable from the docs environment.
             code = """
             using Pkg
             Pkg.instantiate()
@@ -257,32 +259,87 @@ using JuliaProjectBootstrap: parse_new_args
     end
 
     @testset "Integration: docs build (opt-in)" begin
-        get(ENV, "JULIA_PROJECT_BOOTSTRAP_FULL_DOCS", "0") == "1" ||
-            return  # skip unless explicitly enabled
+        if get(ENV, "JULIA_PROJECT_BOOTSTRAP_FULL_DOCS", "0") == "1"
+            mktempdir() do parent
+                spec = ProjectSpec("DocsProbe"; parent=parent)
+                create_project(spec)
 
+                code = """
+                using Pkg
+                Pkg.instantiate()
+                Pkg.activate("docs")
+                include("docs/make.jl")
+                """
+                withenv(
+                    "JULIA_LOAD_PATH" => nothing,
+                    "JULIA_PROJECT" => nothing,
+                ) do
+                    cd(spec.destination) do
+                        run(`$(Base.julia_cmd()) --startup-file=no --project=. -e $code`)
+                    end
+                end
+
+                build_dir = joinpath(spec.destination, "docs", "build")
+                @test isdir(build_dir)
+                @test isfile(joinpath(build_dir, "index.html"))
+            end
+        end
+    end
+
+    @testset "Integration: benchmarks environment" begin
+        @info "BENCHMARKS_ENV_TEST: entering"
         mktempdir() do parent
-            spec = ProjectSpec("DocsProbe"; parent=parent)
+            spec = ProjectSpec("BenchProbe"; parent=parent)
             create_project(spec)
 
             code = """
             using Pkg
             Pkg.instantiate()
-            Pkg.activate("docs")
-            include("docs/make.jl")
+            Pkg.activate("benchmarks")
+            using BenchmarkTools
+            using $(spec.name)
+            println("benchmarks environment OK")
             """
-            withenv(
+            out = withenv(
                 "JULIA_LOAD_PATH" => nothing,
                 "JULIA_PROJECT" => nothing,
             ) do
                 cd(spec.destination) do
-                    run(`$(Base.julia_cmd()) --startup-file=no --project=. -e $code`)
+                    read(`$(Base.julia_cmd()) --startup-file=no --project=. -e $code`, String)
                 end
             end
-
-            build_dir = joinpath(spec.destination, "docs", "build")
-            @test isdir(build_dir)
-            @test isfile(joinpath(build_dir, "index.html"))
+            @test occursin("benchmarks environment OK", out)
         end
+        @info "BENCHMARKS_ENV_TEST: leaving"
+    end
+
+    @testset "Integration: benchmarks run (opt-in)" begin
+        flag = get(ENV, "JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS", "unset")
+        @info "BENCHMARKS_RUN_TEST: flag=$flag"
+        if flag == "1"
+            mktempdir() do parent
+                spec = ProjectSpec("BenchProbe"; parent=parent)
+                create_project(spec)
+
+                code = """
+                using Pkg
+                Pkg.instantiate()
+                Pkg.activate("benchmarks")
+                include("benchmarks/runbenchmarks.jl")
+                """
+                out = withenv(
+                    "JULIA_LOAD_PATH" => nothing,
+                    "JULIA_PROJECT" => nothing,
+                ) do
+                    cd(spec.destination) do
+                        read(`$(Base.julia_cmd()) --startup-file=no --project=. -e $code`, String)
+                    end
+                end
+                @test occursin("Benchmarking BenchProbe.square", out)
+                @test occursin("BENCHMARK_COMPLETED", out)
+            end
+        end
+        @info "BENCHMARKS_RUN_TEST: completed"
     end
 
     @testset "Integration: refuses existing destination" begin

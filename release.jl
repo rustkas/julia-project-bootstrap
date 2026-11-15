@@ -12,24 +12,54 @@ function bump_toml(path::AbstractString, version::VersionNumber)
     open(path, "w") do io
         TOML.print(io, p)
     end
+    TOML.parsefile(path)["version"] == string(version) ||
+        error("Bump verification failed for $path")
 end
 
 function bump_source(path::AbstractString, version::VersionNumber)
     s = read(path, String)
+    occursin(r"const\s+VERSION\s*=\s*v\"[^\"]+\"", s) ||
+        error("No `const VERSION = v\"...\"` line found in $path")
     s2 = replace(s, r"const\s+VERSION\s*=\s*v\"[^\"]+\"" => "const VERSION = v\"$version\"")
-    s2 == s && error("No `const VERSION = v\"...\"` line found in $path")
     write(path, s2)
+    occursin("const VERSION = v\"$version\"", read(path, String)) ||
+        error("Bump verification failed for $path")
+end
+
+function dirty_files()
+    try
+        out = read(`git status --porcelain`, String)
+        [strip(line[4:end]) for line in split(out, '\n') if !isempty(strip(line))]
+    catch
+        String[]
+    end
+end
+
+function existing_tag(version::VersionNumber)
+    try
+        t = strip(read(`git tag -l v$version`, String))
+        isempty(t) ? nothing : t
+    catch
+        nothing
+    end
 end
 
 function main(args)
     run_tests   = false
     allow_dirty = false
     positional  = String[]
+
     for a in args
         if a == "--test"
             run_tests = true
         elseif a == "--allow-dirty"
             allow_dirty = true
+        elseif a == "-h" || a == "--help"
+            println("Usage: julia release.jl <version> [message] [--test] [--allow-dirty]")
+            println()
+            println("  --test          Run Pkg.test() after bumping (transactional)")
+            println("  --allow-dirty   Allow running on a dirty git working tree")
+            return
         elseif startswith(a, "-")
             error("Unknown flag: $a")
         else
@@ -43,40 +73,49 @@ function main(args)
     version = try
         VersionNumber(positional[1])
     catch
-        error("Invalid version: $(positional[1]) (expected semver, e.g. 0.3.0)")
+        error("Invalid version: $(positional[1]) (expected semver, e.g. 0.4.0)")
     end
     message = length(positional) >= 2 ? positional[2] : "Release v$version"
 
-    # Sanity checks
+    # --- Pre-flight checks (fail early, before touching anything) ---
     for f in ("Project.toml", "src/JuliaProjectBootstrap.jl",
               "JuliaProjectBootstrapCLI/Project.toml")
         isfile(f) || error("Run from the repository root: $f not found")
     end
 
+    occursin(r"const\s+VERSION\s*=\s*v\"[^\"]+\"",
+             read("src/JuliaProjectBootstrap.jl", String)) ||
+        error("No `const VERSION = v\"...\"` line in src/JuliaProjectBootstrap.jl")
+
     current = VersionNumber(TOML.parsefile("Project.toml")["version"])
     version > current ||
         error("New version ($version) must be greater than current ($current)")
 
-    if isdir(".git")
-        if !allow_dirty
-            status = try
-                read(`git status --porcelain`, String)
-            catch
-                ""
+    in_git = isdir(".git")
+    if in_git
+        dirty = dirty_files()
+        if !allow_dirty && !isempty(dirty)
+            println(stderr, "Working tree is dirty ($(length(dirty)) file(s)):")
+            for f in dirty
+                println(stderr, "  ", f)
             end
-            !isempty(strip(status)) &&
-                error("Working tree is dirty. Commit or stash first, or pass --allow-dirty.")
+            println(stderr)
+            println(stderr, "Options:")
+            println(stderr, "  1. Review and commit:   git status && git diff")
+            println(stderr, "  2. Stash temporary work: git stash push -u")
+            println(stderr, "  3. Bypass this check:    julia release.jl $version \"$message\" --allow-dirty")
+            error("Aborted: dirty working tree")
         end
-        existing_tag = try
-            strip(read(`git tag -l v$version`, String))
-        catch
-            ""
+        if allow_dirty && !isempty(dirty)
+            @warn "Proceeding on dirty tree ($(length(dirty)) file(s)) because --allow-dirty was passed." files=dirty
         end
-        !isempty(existing_tag) &&
-            error("Git tag v$version already exists. Delete it first: git tag -d v$version")
+
+        tag = existing_tag(version)
+        tag === nothing ||
+            error("Git tag $tag already exists. Delete it first: git tag -d $tag")
     end
 
-    # --- Transactional bump ------------------------------------------------
+    # --- Transactional bump ---
     files_to_backup = [
         "Project.toml",
         "JuliaProjectBootstrapCLI/Project.toml",
@@ -93,6 +132,7 @@ function main(args)
             push!(backed_up, f)
         end
     end
+    @info "Backed up $(length(backed_up)) file(s) to $backup_dir"
 
     restore!() = begin
         for f in backed_up
@@ -108,6 +148,7 @@ function main(args)
     end
 
     try
+        @info "Bumping $current → $version"
         bump_toml("Project.toml", version)
         bump_toml("JuliaProjectBootstrapCLI/Project.toml", version)
         bump_source("src/JuliaProjectBootstrap.jl", version)
@@ -118,6 +159,7 @@ function main(args)
         Pkg.activate(".")
 
         if run_tests
+            @info "Running Pkg.test() (--test)"
             Pkg.test()
         end
     catch e

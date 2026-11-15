@@ -3,10 +3,10 @@
 **Modern Julia project generator** for Julia 1.13+.
 
 `JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
-project model: a package at the root, a `Workspace` with separate test
-and documentation environments, and a working CLI. It does not reimplement
-Pkg — it orchestrates the official `Pkg` API to produce a valid,
-reproducible project layout.
+project model: a package at the root, a `Workspace` with separate test,
+documentation, and benchmarks environments, and a working CLI. It does
+not reimplement Pkg — it orchestrates the official `Pkg` API to produce
+a valid, reproducible project layout.
 
 ## Requirements
 
@@ -15,8 +15,10 @@ reproducible project layout.
 
 The generator itself has **no third-party dependencies** — only Julia
 standard libraries (`Pkg`, `TOML`, `UUIDs`). Generated projects declare
-their own dependencies per environment: `Test` for `test/` and
-`Documenter.jl` for `docs/`. Nothing else is required from the user.
+their own dependencies per environment: `Test` for `test/`,
+`Documenter.jl` for `docs/`, and `BenchmarkTools.jl` for `benchmarks/`.
+No manual installation of these packages is required: `Pkg` resolves
+and installs the dependencies of each environment on demand.
 
 ## Installation
 
@@ -82,17 +84,27 @@ ThermoCalc/
 │   └── src/
 │       ├── index.md
 │       └── api.md
+├── benchmarks/
+│   ├── Project.toml
+│   └── runbenchmarks.jl
 └── bin/
     └── thermocalc
 ```
 
 Instantiate dependencies (creates the root `Manifest.toml` for the whole
-workspace, including `test` and `docs`):
+workspace, including `test`, `docs`, and `benchmarks`):
 
 ```bash
 cd ThermoCalc
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 ```
+
+Note: because `test`, `docs`, and `benchmarks` are members of the root
+Workspace, a single `Pkg.instantiate()` at the workspace root resolves
+dependencies for **all** of them. This installs `Documenter.jl` and
+`BenchmarkTools.jl` even if you only work on the package itself. Their
+artefacts are isolated per environment — none of these packages becomes
+a dependency of the root package.
 
 Load the module:
 
@@ -122,13 +134,23 @@ julia --project=. -e 'using Pkg; Pkg.activate("docs"); include("docs/make.jl")'
 # Open docs/build/index.html in a browser
 ```
 
+Run benchmarks:
+
+```bash
+julia --project=. -e 'using Pkg; Pkg.activate("benchmarks"); include("benchmarks/runbenchmarks.jl")'
+```
+
+The generated `benchmarks/runbenchmarks.jl` benchmarks
+`ThermoCalc.square(2)` via a named variable `x = 2` and `@benchmark
+ThermoCalc.square($x)`, then prints `BENCHMARK_COMPLETED` when finished.
+
 ## What the generator produces
 
 The generated project follows the modern Julia 1.13+ model:
 
 - **Root `Project.toml`** declares name, UUID (generated automatically),
   version, `[compat] julia = "1.13"`, and a `[workspace]` section listing
-  `test` and `docs`.
+  `test`, `docs`, and `benchmarks`.
 - **`test/Project.toml`** registers the parent package through `[sources]`
   (`ThermoCalc = {path = ".."}`) and `Test` as dependencies.
 - **`docs/Project.toml`** registers `Documenter.jl` and the parent package
@@ -152,15 +174,24 @@ The generated project follows the modern Julia 1.13+ model:
   `edit_link` and `repolink` set to `nothing` let the docs build succeed
   in any project, including ones without a Git remote.
 
+- **`benchmarks/Project.toml`** registers `BenchmarkTools.jl` and the
+  parent package through `[sources]`. Benchmarks run via
+  `benchmarks/runbenchmarks.jl`, which exercises `ThermoCalc.square(2)`
+  with `@benchmark`. `BenchmarkTools` is never a dependency of the
+  package itself — only of the isolated `benchmarks/` environment.
 - **Legacy sections `[extras]` and `[targets]` are never generated.**
 - **A single root `Manifest.toml`** is resolved by `Pkg.instantiate()` for
   the entire workspace. No per-child `Manifest.toml` is created.
 - **`.gitignore`** covers `docs/build/`, `docs/Manifest.toml`,
-  `test/Manifest.toml`, and common coverage artefacts.
+  `benchmarks/Manifest.toml`, `test/Manifest.toml`, and common coverage
+  artefacts.
 - **`bin/<name>`** is an ordinary Julia script that activates the local
   project. The native Julia Apps mechanism (`[apps]` and `Pkg.Apps`) is
   used by the generator's own CLI, but is not yet emitted into generated
   projects (planned for 0.5.0).
+- **The generated module exports `greet()` and `square(x)`** — a small
+  greeting for CLI demonstration and a trivial function to exercise the
+  benchmark and doctest infrastructure out of the box.
 
 ## CLI reference
 
@@ -236,7 +267,7 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (80 tests) covers:
+The default test suite (114 tests) covers:
 
 - Name and destination validation.
 - `ProjectSpec` construction.
@@ -246,17 +277,31 @@ The default test suite (80 tests) covers:
   library version, while `new ... --version X` sets the generated
   package version.
 - Integration: create a temporary project, load it in a separate Julia
-  process, execute the generated CLI, verify the workspace configuration
-  and the docs sub-environment.
+  process, execute the generated CLI, verify the workspace configuration,
+  and check the `docs` and `benchmarks` sub-environments.
 - `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated project
   to confirm the standard-library UUID is valid.
 
-An opt-in test builds the documentation end-to-end — it runs `makedocs`
-and checks that `docs/build/index.html` exists, adding four integration
-assertions (84 tests in total):
+Two opt-in tests extend the default suite:
+
+| Mode                                        | Tests   | Extra assertions                                                     |
+| ------------------------------------------- | ------- | -------------------------------------------------------------------- |
+| default                                     | **114** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **116** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **116** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **118** | +4                                                                   |
 
 ```bash
+# Documentation build
 JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1 julia --project=. -e 'using Pkg; Pkg.test()'
+
+# Benchmark run
+JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1 julia --project=. -e 'using Pkg; Pkg.test()'
+
+# Both
+JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1 \
+JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1 \
+julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
 ### Repository layout
@@ -315,7 +360,7 @@ The script does **not** create git commits or tags — those remain manual.
 | **0.1.0** ✅ | Package + Workspace + Tests + CLI                                        |
 | **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project` |
 | **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                       |
-| 0.4.0        | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                |
+| **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                |
 | 0.5.0        | Julia Apps in generated projects; Git init; GitHub Actions               |
 | 0.6.0        | Project profiles (`--type package`, `--type cli`, `--type scientific`)   |
 | 1.0.0        | Full scientific and engineering project generator                        |

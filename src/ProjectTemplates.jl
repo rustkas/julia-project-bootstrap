@@ -1,16 +1,20 @@
-const TEST_UUID = "8dfed614-e22c-5e08-85e1-65c5234f0b40"  # UUID стандартной библиотеки Test
+const TEST_UUID           = "8dfed614-e22c-5e08-85e1-65c5234f0b40"  # Test
+const DOCUMENTER_UUID     = "e30172f5-a6a5-5a46-863b-614d45cd2de4"  # Documenter
+const BENCHMARKTOOLS_UUID = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"  # BenchmarkTools
 
+# ---------- Root Project.toml ----------
 function project_toml(spec::ProjectSpec)
     data = Dict{String,Any}(
         "name"    => spec.name,
         "uuid"    => string(spec.uuid),
         "version" => string(spec.version),
         "compat"  => Dict("julia" => "1.13"),
-        "workspace" => Dict("projects" => ["test", "docs"])
+        "workspace" => Dict("projects" => ["test", "docs", "benchmarks"])
     )
     io = IOBuffer(); TOML.print(io, data); return String(take!(io))
 end
 
+# ---------- test/ ----------
 function test_project_toml(spec::ProjectSpec)
     data = Dict{String,Any}(
         "deps"    => Dict(spec.name => string(spec.uuid), "Test" => TEST_UUID),
@@ -26,10 +30,12 @@ function test_template(spec::ProjectSpec)
 
     @testset "$(spec.name) tests" begin
         @test $(spec.name).greet() === nothing
+        @test $(spec.name).square(3) == 9
     end
     """
 end
 
+# ---------- bin/ ----------
 function bin_template(spec::ProjectSpec)
     cli = lowercase(spec.name)
     return """
@@ -43,6 +49,7 @@ function bin_template(spec::ProjectSpec)
     """
 end
 
+# ---------- README ----------
 function readme_template(spec::ProjectSpec)
     cli = lowercase(spec.name)
     return """
@@ -57,9 +64,18 @@ function readme_template(spec::ProjectSpec)
     ## Tests
 
         julia --project=. -e 'using Pkg; Pkg.test()'
+
+    ## Benchmarks
+
+        julia --project=. -e 'using Pkg; Pkg.activate("benchmarks"); include("benchmarks/runbenchmarks.jl")'
+
+    ## Documentation
+
+        julia --project=. -e 'using Pkg; Pkg.activate("docs"); include("docs/make.jl")'
     """
 end
 
+# ---------- .gitignore ----------
 function gitignore_template()
     return """
     docs/build/
@@ -74,10 +90,11 @@ function gitignore_template()
     """
 end
 
+# ---------- docs/ ----------
 function docs_project_toml(spec::ProjectSpec)
     data = Dict{String,Any}(
         "deps" => Dict(
-            "Documenter" => "e30172f5-a6a5-5a46-863b-614d45cd2de4",
+            "Documenter" => DOCUMENTER_UUID,
             spec.name    => string(spec.uuid)
         ),
         "sources" => Dict(
@@ -120,6 +137,7 @@ function docs_index_template(spec::ProjectSpec)
     ```julia
     using $(spec.name)
     $(spec.name).greet()
+    $(spec.name).square(3)  # 9
     ```
     """
 end
@@ -130,10 +148,40 @@ function docs_api_template(spec::ProjectSpec)
 
     ```@docs
     $(spec.name).greet
+    $(spec.name).square
     ```
     """
 end
 
+# ---------- benchmarks/ ----------
+function benchmarks_project_toml(spec::ProjectSpec)
+    data = Dict{String,Any}(
+        "deps" => Dict(
+            "BenchmarkTools" => BENCHMARKTOOLS_UUID,
+            spec.name        => string(spec.uuid)
+        ),
+        "sources" => Dict(
+            spec.name => Dict("path" => "..")
+        )
+    )
+    io = IOBuffer(); TOML.print(io, data); return String(take!(io))
+end
+
+function benchmarks_run_template(spec::ProjectSpec)
+    return """
+    using BenchmarkTools
+    using $(spec.name)
+
+    x = 2
+
+    println("Benchmarking $(spec.name).square ...")
+    trial = @benchmark $(spec.name).square(\$x)
+    display(trial)
+    println("BENCHMARK_COMPLETED")
+    """
+end
+
+# ---------- src/ ----------
 function source_template(spec::ProjectSpec)
     return """
     module $(spec.name)
@@ -144,6 +192,13 @@ function source_template(spec::ProjectSpec)
     Print a greeting for $(spec.name).
     \"\"\"
     greet() = println("Hello from $(spec.name)!")
+
+    \"\"\"
+        square(x)
+
+    Return `x * x`. Used by the generated benchmark example.
+    \"\"\"
+    square(x) = x * x
 
     end # module
     """
