@@ -1,3 +1,37 @@
+# Returns true if `dir` is inside a git worktree (an existing repo or
+# one of its sub-directories). Returns false if git is not installed,
+# `dir` is not inside any worktree, or `git rev-parse` reports the
+# recognized "not a git repository" message. Any **other** non-zero
+# exit from `git rev-parse` (corrupted `.git/`, permissions, unexpected
+# git configuration) raises an exception with the captured `stderr`,
+# matching the classification used by `release.jl`.
+#
+# If `dir` does not exist yet (e.g. it is `spec.destination` before
+# `create_project` has run `mkdir`), the probe falls back to `dirname(dir)`.
+# Inside `create_project` this branch is never taken — the destination is
+# created by `mkdir` before the AutoGit block runs — but the fallback
+# keeps the helper useful for callers that inspect a not-yet-created path.
+function is_inside_git_worktree(dir::AbstractString)
+    Sys.which("git") === nothing && return false
+    probe = isdir(dir) ? dir : dirname(dir)
+
+    out_buf = IOBuffer()
+    err_buf = IOBuffer()
+    proc = run(pipeline(`git -C $probe rev-parse --is-inside-work-tree`,
+                        stdout=out_buf, stderr=err_buf); wait=false)
+    wait(proc)
+
+    if !success(proc)
+        msg = String(take!(err_buf))
+        if occursin("not a git repository", lowercase(msg))
+            return false
+        end
+        error("git rev-parse failed unexpectedly in $probe: $(strip(msg))")
+    end
+    return true
+end
+
+
 function create_project(spec::ProjectSpec)
     validate_destination(spec.destination)
     destination = spec.destination
@@ -33,6 +67,25 @@ function create_project(spec::ProjectSpec)
         cli_path = joinpath(bin_dir, lowercase(spec.name))
         write(cli_path, bin_template(spec))
         chmod(cli_path, 0o755)
+
+        # AutoGit: initialize a git repository unless explicitly disabled
+        # or the destination is already inside an existing worktree (to
+        # avoid accidentally nesting a `.git/` in a parent repo).
+        if spec.initialize_git
+            if Sys.which("git") === nothing
+                @warn "git not found in PATH; skipping git init" destination=spec.destination
+            elseif is_inside_git_worktree(spec.destination)
+                @info "Destination is inside an existing git worktree; skipping git init" destination=spec.destination
+            else
+                # Use Cmd([...]) to pass `destination` as a single argument
+                # without interpolation. Cmd-literal `$spec.destination` is
+                # parsed as `$(spec).destination` and produces a garbage
+                # directory name built from string(spec); the array form is
+                # immune to that and also handles paths with spaces / `$`.
+                run(Cmd(["git", "init", "-q", spec.destination]))
+                @info "Initialized git repository" destination=spec.destination
+            end
+        end
 
         verify_project(spec)
     catch

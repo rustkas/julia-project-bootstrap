@@ -117,19 +117,37 @@ function main(args)
     version = try
         VersionNumber(positional[1])
     catch
-        usage_error("Invalid version: $(positional[1]) (expected semver, e.g. 0.4.1)")
+        usage_error("Invalid version: $(positional[1]) (expected semver, e.g. 0.5.0)")
     end
     message = length(positional) >= 2 ? positional[2] : "Release v$version"
 
     # --- Pre-flight checks (fail early, before touching anything) ---
-    for f in ("Project.toml", "src/JuliaProjectBootstrap.jl",
-              "JuliaProjectBootstrapCLI/Project.toml")
+    # Every src/*.jl file must be present. Without this, Pkg.test() would
+    # fail with a raw SystemError / UndefVarError, and --test's rollback
+    # would kick in for what is really a "missing file" problem.
+    required_files = [
+        "Project.toml",
+        "src/JuliaProjectBootstrap.jl",
+        "src/Validation.jl",
+        "src/ArgsParser.jl",
+        "src/ProjectSpec.jl",
+        "src/ProjectTemplates.jl",
+        "src/DependencyVerify.jl",
+        "src/ProjectGenerator.jl",
+        "JuliaProjectBootstrapCLI/Project.toml",
+    ]
+    for f in required_files
         isfile(f) || usage_error("Run from the repository root: $f not found")
     end
 
     occursin(r"const\s+VERSION\s*=\s*v\"[^\"]+\"",
              read("src/JuliaProjectBootstrap.jl", String)) ||
         error("No `const VERSION = v\"...\"` line in src/JuliaProjectBootstrap.jl")
+
+    # Sanity: DependencyVerify.jl must be included, not just present.
+    occursin(r"include\(\s*\"DependencyVerify\.jl\"\s*\)",
+             read("src/JuliaProjectBootstrap.jl", String)) ||
+        error("src/JuliaProjectBootstrap.jl is missing include(\"DependencyVerify.jl\")")
 
     current = VersionNumber(TOML.parsefile("Project.toml")["version"])
     version > current ||
@@ -245,6 +263,10 @@ function main(args)
     println("  julia --project=. -e 'using Pkg; Pkg.test()'")
     println("  git add . && git commit -m \"$message\"")
     println("  git tag -a v$version -m \"$message\"")
+    if status == :ok
+        println("  # If a remote is configured:")
+        println("  git push && git push --tags")
+    end
 end
 
 main(ARGS)

@@ -1,14 +1,17 @@
 # Argument parser for the `new` command.
-# Returns a NamedTuple (name, parent, version, dry_run).
+# Returns a NamedTuple (name, parent, version, dry_run, no_git).
 # Throws ArgumentError if arguments are invalid.
 #
 # Since 0.4.2: duplicate options are rejected (e.g. `--path a --path b`).
+# Since 0.5.0: `--no-git` opts out of automatic `git init` in the
+# generated project.
 
 function parse_new_args(args::AbstractVector{<:AbstractString})
     name = nothing
     parent = pwd()
     version = v"0.1.0"
     dry_run = false
+    no_git = false
     seen = Set{String}()
 
     i = 1
@@ -40,6 +43,10 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
             arg in seen && throw(ArgumentError("Duplicate option: $arg"))
             push!(seen, arg)
             dry_run = true
+        elseif arg == "--no-git"
+            arg in seen && throw(ArgumentError("Duplicate option: $arg"))
+            push!(seen, arg)
+            no_git = true
         elseif startswith(arg, "-")
             throw(ArgumentError("Unknown option: $arg"))
         else
@@ -52,5 +59,5 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
 
     name === nothing &&
         throw(ArgumentError("Project name required"))
-    return (; name, parent, version, dry_run)
+    return (; name, parent, version, dry_run, no_git)
 end

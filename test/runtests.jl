@@ -33,6 +33,10 @@ using JuliaProjectBootstrap: parse_new_args
             @test spec.version == v"0.1.0"
             @test isabspath(spec.destination)
             @test !ispath(spec.destination)
+            @test spec.initialize_git            # default is true (0.5.0)
+
+            spec2 = ProjectSpec("X"; parent=parent, initialize_git=false)
+            @test !spec2.initialize_git
         end
     end
 
@@ -41,6 +45,7 @@ using JuliaProjectBootstrap: parse_new_args
         @test o.name == "ThermoCalc"
         @test o.version == v"0.1.0"
         @test !o.dry_run
+        @test !o.no_git
 
         o = parse_new_args(["ThermoCalc", "--version", "0.2.0"])
         @test o.version == v"0.2.0"
@@ -50,6 +55,15 @@ using JuliaProjectBootstrap: parse_new_args
 
         o = parse_new_args(["ThermoCalc", "--dry-run"])
         @test o.dry_run
+
+        o = parse_new_args(["ThermoCalc", "--no-git"])
+        @test o.no_git
+        @test !o.dry_run
+
+        # Combined flags (0.5.0)
+        o = parse_new_args(["ThermoCalc", "--dry-run", "--no-git"])
+        @test o.dry_run
+        @test o.no_git
 
         @test_throws ArgumentError parse_new_args(String[])
         @test_throws ArgumentError parse_new_args(["A", "B"])
@@ -64,6 +78,7 @@ using JuliaProjectBootstrap: parse_new_args
         @test_throws ArgumentError parse_new_args(["A", "--path", "/a", "--path", "/b"])
         @test_throws ArgumentError parse_new_args(["A", "--version", "0.2.0", "--version", "0.3.0"])
         @test_throws ArgumentError parse_new_args(["A", "--dry-run", "--dry-run"])
+        @test_throws ArgumentError parse_new_args(["A", "--no-git", "--no-git"])
     end
 
     @testset "CLI --version disambiguation" begin
@@ -409,6 +424,114 @@ using JuliaProjectBootstrap: parse_new_args
             # 4. Restore — passes.
             write(proj_path, original)
             @test verify_project(spec)
+        end
+    end
+
+    @testset "Git init policy" begin
+        if Sys.which("git") === nothing
+            @info "git not found in PATH; skipping Git init policy tests"
+        else
+            # 1. Default in a clean tempdir → creates .git
+            mktempdir() do parent
+                spec = ProjectSpec("GitProbe"; parent=parent)
+                path = create_project(spec)
+                @test spec.initialize_git
+                @test isdir(joinpath(path, ".git"))
+            end
+
+            # 2. initialize_git=false → no .git
+            mktempdir() do parent
+                spec = ProjectSpec("GitProbe"; parent=parent, initialize_git=false)
+                path = create_project(spec)
+                @test !spec.initialize_git
+                @test !isdir(joinpath(path, ".git"))
+            end
+
+            # 3. Inside existing worktree → skips init (no nested .git)
+            mktempdir() do parent
+                run(Cmd(["git", "init", "-q", parent]))
+                spec = ProjectSpec("GitProbe"; parent=parent)
+                path = create_project(spec)
+                @test !isdir(joinpath(path, ".git"))   # no nested repo
+                @test isdir(joinpath(parent, ".git"))  # parent's repo untouched
+            end
+        end
+    end
+
+    @testset "Git init policy: git not on PATH" begin
+        # `Sys.which("git")` reads ENV["PATH"] on every call (no caching).
+        # With PATH pointing at an empty directory, `git` is invisible to
+        # `create_project`, which must emit `@warn "git not found in PATH"`
+        # and still produce a complete project without `.git/`.
+        mktempdir() do emptybin
+            withenv("PATH" => emptybin) do
+                mktempdir() do parent
+                    spec = ProjectSpec("NoGitPathProbe"; parent=parent)
+                    path = Ref{Any}(nothing)
+                    @test_logs (:warn, r"git not found in PATH") match_mode=:any begin
+                        path[] = create_project(spec)
+                    end
+                    @test path[] == spec.destination
+                    @test isdir(path[])
+                    @test isfile(joinpath(path[], "Project.toml"))
+                    @test isfile(joinpath(path[], "src", "NoGitPathProbe.jl"))
+                    @test !isdir(joinpath(path[], ".git"))
+                end
+            end
+        end
+    end
+
+    # ----- CLI end-to-end: `--no-git` must reach `create_project` -----
+    # Parser and generator are covered separately above. This test spans
+    # the full chain: parse_new_args → ProjectSpec(initialize_git=!no_git)
+    # → create_project skips `git init`. Guards against a future rename
+    # (e.g. `opts.no_git` → `opts.skip_git`) that would silently drop the
+    # flag while both unit layers keep passing.
+    @testset "CLI --no-git end-to-end" begin
+        if Sys.which("git") === nothing
+            @info "git not found in PATH; skipping CLI --no-git end-to-end"
+        else
+            cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+            mktempdir() do parent
+                out = withenv("JULIA_LOAD_PATH" => nothing,
+                              "JULIA_PROJECT" => nothing) do
+                    read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new NoGitProbe --path $parent --no-git`, String)
+                end
+                @test occursin("created successfully", out)
+                @test isdir(joinpath(parent, "NoGitProbe"))
+                @test !isdir(joinpath(parent, "NoGitProbe", ".git"))
+            end
+        end
+    end
+
+    # ----- CLI --dry-run: preview must reflect actual git outcome -----
+    # `preview_project` distinguishes four cases: initialize, --no-git,
+    # git not on PATH, inside existing worktree. This test covers the
+    # first two (the last two are environment-dependent) and verifies
+    # that nothing is created on disk.
+    @testset "CLI --dry-run output" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                          "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new DryProbe --path $parent --dry-run`, String)
+            end
+            @test occursin("Would create project at:", out)
+            @test occursin("DryProbe", out)
+            @test occursin("git:", out)
+            @test occursin("src/DryProbe.jl", out)
+            @test occursin("bin/dryprobe", out)  # lowercase
+            @test !ispath(joinpath(parent, "DryProbe"))
+        end
+
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                          "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new DryProbe --path $parent --dry-run --no-git`, String)
+            end
+            @test occursin("skip (--no-git)", out)
         end
     end
 end
