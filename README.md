@@ -359,12 +359,18 @@ julia release.jl 0.4.2 "Release workflow fixes" --test
 
 The script:
 
+- rejects duplicate flags (`--test --test`, `--allow-dirty --allow-dirty`)
+  with `ArgumentError`-style usage errors, matching the CLI parser in
+  `src/ArgsParser.jl`;
 - requires that the working tree is clean (`--allow-dirty` bypasses this,
   with a warning listing the dirty files);
 - requires that the new version is strictly greater than the current one;
 - requires that the tag `vX.Y.Z` does not already exist — the script
   aborts otherwise;
-- verifies that `const VERSION` exists before touching any file;
+- requires exactly one `const VERSION = v"..."` declaration in
+  `src/JuliaProjectBootstrap.jl` before touching any file (guards
+  against a damaged source file that would otherwise have both
+  declarations rewritten);
 - updates `Project.toml` (root and CLI), `const VERSION` in
   `src/JuliaProjectBootstrap.jl`, and runs `Pkg.resolve()` for all three
   environments;
@@ -378,9 +384,11 @@ Git detection (since 0.4.2) distinguishes three states:
 | Git installed, not a worktree | Warning, checks skipped, release proceeds |
 | Git not found in `PATH`       | Warning, checks skipped, release proceeds |
 
-Unexpected git failures (e.g. `git status` returning non-zero inside a
-worktree) raise an exception with full context rather than being treated
-as "clean".
+Only the recognized `not a git repository` message from `git rev-parse`
+is classified as `:not_git`. Any other non-zero exit from `git rev-parse`
+(e.g. corrupted `.git/`, permission errors) raises an exception with the
+captured `stderr`, as does any `git status` failure inside a worktree.
+Neither is ever silently treated as "clean" or "not a worktree".
 
 The bump is **transactional**: a snapshot of the affected files (including
 `Manifest.toml` and per-environment manifests if they exist) is taken
@@ -391,21 +399,22 @@ backup, all files are restored to the pre-bump state. If the restore
 itself fails (unlikely), the original error and the rollback error are
 reported and **the backup directory is preserved for manual recovery**
 (not deleted). User-input errors (missing version, bad semver, dirty
-tree, existing tag) print the message and usage without a stack trace;
-internal invariant failures still raise exceptions with full context.
+tree, existing tag, duplicate flag) print the message and usage without
+a stack trace; internal invariant failures still raise exceptions with
+full context.
 
 The script does **not** create git commits or tags — those remain manual.
 
 ## Release notes
 
-| Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **0.4.2** | `release.jl` skips rollback when backup creation itself fails (existing `Manifest.toml` no longer deleted); preserves backup directory on rollback failure (message now matches behaviour); git detection classifies "unavailable" / "not a worktree" / "error" separately; `ArgsParser` rejects duplicate options; `verify_project` validates `[workspace]` table structure and `projects` array type (accepts `Vector{Any}` with string elements, rejects string, mixed-type array, and non-table) |
-| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide                                                                                                                                                                                                                               |
-| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.4.2** | `release.jl` skips rollback when backup creation itself fails (existing `Manifest.toml` no longer deleted); preserves backup directory on rollback failure; `git rev-parse` failures are classified — only the recognized `not a git repository` message is treated as `:not_git`, all other errors raise; `bump_source` requires exactly one `const VERSION` declaration; duplicate CLI flags rejected; `ArgsParser` rejects duplicate options; `verify_project` validates `[workspace]` table structure and `projects` array type (accepts `Vector{Any}` with string elements, rejects string, mixed-type array, and non-table) |
+| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide                                                                                                                                                                                                                                                                                                                                                            |
+| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Troubleshooting
 
@@ -480,10 +489,13 @@ since v0.4.2:
 - Git installed but directory is not a worktree — skipped with a warning;
 - Git not found in `PATH` — skipped with a warning.
 
-The release still proceeds in the last two cases — useful when developing
-outside version control, but **not** recommended for released code. An
-unexpected git failure inside a worktree raises an exception (it is
-never silently treated as "clean").
+Only the recognized `not a git repository` message from `git rev-parse`
+is classified as `:not_git`. Any other non-zero exit — a corrupted
+`.git/`, permission errors, unexpected git configuration — raises an
+exception with the captured `stderr`; it is never silently classified as
+"not a worktree" or "clean". The release still proceeds in the two
+skipped states above — useful when developing outside version control,
+but **not** recommended for released code.
 
 ### Slow first `Pkg.test()`
 

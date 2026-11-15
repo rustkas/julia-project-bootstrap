@@ -33,8 +33,9 @@ end
 
 function bump_source(path::AbstractString, version::VersionNumber)
     s = read(path, String)
-    occursin(r"const\s+VERSION\s*=\s*v\"[^\"]+\"", s) ||
-        error("No `const VERSION = v\"...\"` line found in $path")
+    matches = collect(eachmatch(r"const\s+VERSION\s*=\s*v\"[^\"]+\"", s))
+    length(matches) == 1 ||
+        error("Expected exactly one `const VERSION = v\"...\"` declaration in $path, found $(length(matches))")
     s2 = replace(s, r"const\s+VERSION\s*=\s*v\"[^\"]+\"" => "const VERSION = v\"$version\"")
     write(path, s2)
     occursin("const VERSION = v\"$version\"", read(path, String)) ||
@@ -45,13 +46,23 @@ end
 #   (:ok, files)           — inside a git worktree, files is the dirty list
 #   (:not_git, [])         — git installed, directory is not a worktree
 #   (:git_unavailable, []) — git binary not found
-# Throws on unexpected git errors.
+# Throws on unexpected git errors (anything other than the recognized
+# "not a git repository" message from `git rev-parse`).
 function git_worktree_status()
     Sys.which("git") === nothing && return (:git_unavailable, String[])
 
-    if !success(pipeline(`git rev-parse --is-inside-work-tree`,
-                         stdout=devnull, stderr=devnull))
-        return (:not_git, String[])
+    out_buf = IOBuffer()
+    err_buf = IOBuffer()
+    proc = run(pipeline(`git rev-parse --is-inside-work-tree`,
+                        stdout=out_buf, stderr=err_buf); wait=false)
+    wait(proc)
+
+    if !success(proc)
+        msg = String(take!(err_buf))
+        if occursin("not a git repository", lowercase(msg))
+            return (:not_git, String[])
+        end
+        error("git rev-parse failed unexpectedly: $(strip(msg))")
     end
 
     out = try
@@ -77,11 +88,16 @@ function main(args)
     run_tests   = false
     allow_dirty = false
     positional  = String[]
+    seen        = Set{String}()
 
     for a in args
         if a == "--test"
+            a in seen && usage_error("Duplicate flag: $a")
+            push!(seen, a)
             run_tests = true
         elseif a == "--allow-dirty"
+            a in seen && usage_error("Duplicate flag: $a")
+            push!(seen, a)
             allow_dirty = true
         elseif a == "-h" || a == "--help"
             print(stdout, USAGE)
