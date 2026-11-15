@@ -3,18 +3,20 @@
 **Modern Julia project generator** for Julia 1.13+.
 
 `JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
-project model: a package at the root, a `Workspace` with a separate test
-environment, and a working CLI. It does not reimplement Pkg — it
-orchestrates the official `Pkg` API to produce a valid, reproducible
-project layout.
+project model: a package at the root, a `Workspace` with separate test
+and documentation environments, and a working CLI. It does not reimplement
+Pkg — it orchestrates the official `Pkg` API to produce a valid,
+reproducible project layout.
 
 ## Requirements
 
 - Julia 1.13 or newer
 - Git (optional, for versioning generated projects)
 
-No third-party dependencies. Only Julia standard libraries are used
-(`Pkg`, `TOML`, `UUIDs`).
+The generator itself has **no third-party dependencies** — only Julia
+standard libraries (`Pkg`, `TOML`, `UUIDs`). Generated projects declare
+their own dependencies per environment: `Test` for `test/` and
+`Documenter.jl` for `docs/`. Nothing else is required from the user.
 
 ## Installation
 
@@ -74,12 +76,18 @@ ThermoCalc/
 ├── test/
 │   ├── Project.toml
 │   └── runtests.jl
+├── docs/
+│   ├── Project.toml
+│   ├── make.jl
+│   └── src/
+│       ├── index.md
+│       └── api.md
 └── bin/
     └── thermocalc
 ```
 
 Instantiate dependencies (creates the root `Manifest.toml` for the whole
-workspace):
+workspace, including `test` and `docs`):
 
 ```bash
 cd ThermoCalc
@@ -107,18 +115,48 @@ Run tests:
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
+Build the documentation:
+
+```bash
+julia --project=. -e 'using Pkg; Pkg.activate("docs"); include("docs/make.jl")'
+# Open docs/build/index.html in a browser
+```
+
 ## What the generator produces
 
 The generated project follows the modern Julia 1.13+ model:
 
 - **Root `Project.toml`** declares name, UUID (generated automatically),
   version, `[compat] julia = "1.13"`, and a `[workspace]` section listing
-  `test`.
+  `test` and `docs`.
 - **`test/Project.toml`** registers the parent package through `[sources]`
   (`ThermoCalc = {path = ".."}`) and `Test` as dependencies.
+- **`docs/Project.toml`** registers `Documenter.jl` and the parent package
+  through `[sources]`. Documentation is built via `docs/make.jl`, which
+  calls `makedocs` with an explicit `Documenter.HTML` format:
+
+  ```julia
+  makedocs(
+      sitename = "ThermoCalc.jl",
+      modules  = [ThermoCalc],
+      pages    = ["Home" => "index.md", "API" => "api.md"],
+      remotes  = nothing,
+      doctest  = true,
+      format   = Documenter.HTML(
+          edit_link = nothing,
+          repolink  = nothing,
+      ),
+  )
+  ```
+
+  `edit_link` and `repolink` set to `nothing` let the docs build succeed
+  in any project, including ones without a Git remote.
+
 - **Legacy sections `[extras]` and `[targets]` are never generated.**
 - **A single root `Manifest.toml`** is resolved by `Pkg.instantiate()` for
   the entire workspace. No per-child `Manifest.toml` is created.
+- **`.gitignore`** covers `docs/build/`, `docs/Manifest.toml`,
+  `test/Manifest.toml`, and common coverage artefacts.
 - **`bin/<name>`** is an ordinary Julia script that activates the local
   project. The native Julia Apps mechanism (`[apps]` and `Pkg.Apps`) is
   used by the generator's own CLI, but is not yet emitted into generated
@@ -140,6 +178,10 @@ julia-project-bootstrap --help
 | `--dry-run`          | Show what would be created without touching the filesystem |
 | `--version`          | Print the CLI version                                      |
 | `-h, --help`         | Show usage                                                 |
+
+Options that take a value (`--path`, `--version`) reject flag-like
+arguments, so `--path --dry-run` is reported as an error rather than
+silently consuming `--dry-run` as the path.
 
 ### Examples
 
@@ -194,24 +236,36 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The test suite (60 tests) includes:
+The default test suite (80 tests) covers:
 
-- Unit tests for name and destination validation.
-- `ProjectSpec` construction tests.
-- CLI argument parsing tests (defaults, `--path`, `--version`, `--dry-run`,
-  error cases).
-- An integration test that creates a temporary project, loads it in a
-  separate Julia process, executes the generated CLI, and verifies the
-  workspace configuration.
-- A `TEST_UUID` resolution test that runs `Pkg.instantiate()` on a
-  generated project to confirm the standard-library UUID is valid.
+- Name and destination validation.
+- `ProjectSpec` construction.
+- CLI argument parsing — including rejection of flag-like values for
+  `--path` and `--version`.
+- `CLI --version disambiguation`: the global `--version` prints the
+  library version, while `new ... --version X` sets the generated
+  package version.
+- Integration: create a temporary project, load it in a separate Julia
+  process, execute the generated CLI, verify the workspace configuration
+  and the docs sub-environment.
+- `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated project
+  to confirm the standard-library UUID is valid.
+
+An opt-in test builds the documentation end-to-end — it runs `makedocs`
+and checks that `docs/build/index.html` exists, adding four integration
+assertions (84 tests in total):
+
+```bash
+JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1 julia --project=. -e 'using Pkg; Pkg.test()'
+```
 
 ### Repository layout
 
 ```
 JuliaProjectBootstrap/
-├── Project.toml                  # library manifest
-├── Manifest.toml
+├── Project.toml                  # package metadata and dependencies
+├── Manifest.toml                 # resolved dependency versions
+├── release.jl                    # version bump helper
 ├── src/
 │   ├── JuliaProjectBootstrap.jl  # public API
 │   ├── Validation.jl
@@ -228,13 +282,39 @@ JuliaProjectBootstrap/
         └── JuliaProjectBootstrapCLI.jl
 ```
 
+### Release workflow
+
+Version bump, resolution, and the follow-up git commands are handled by
+`release.jl`:
+
+```bash
+julia release.jl 0.4.0 "Benchmarks Environment" --test
+```
+
+The script:
+
+- requires that the working tree is clean (`--allow-dirty` bypasses this);
+- requires that the new version is strictly greater than the current one;
+- requires that the tag `vX.Y.Z` does not already exist — the script
+  aborts otherwise;
+- updates `Project.toml` (root and CLI), `const VERSION` in
+  `src/JuliaProjectBootstrap.jl`, and runs `Pkg.resolve()` for all three
+  environments;
+- optionally runs the test suite (`--test`).
+
+The bump is **transactional**: a snapshot of the affected files (including
+`Manifest.toml`) is taken before any write; if `Pkg.resolve()` or the
+optional test run fails, all files are restored to the pre-bump state.
+
+The script does **not** create git commits or tags — those remain manual.
+
 ## Roadmap
 
 | Version      | Features                                                                 |
 | ------------ | ------------------------------------------------------------------------ |
 | **0.1.0** ✅ | Package + Workspace + Tests + CLI                                        |
 | **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project` |
-| 0.3.0        | Documentation environment (`docs/`, Documenter.jl)                       |
+| **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                       |
 | 0.4.0        | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                |
 | 0.5.0        | Julia Apps in generated projects; Git init; GitHub Actions               |
 | 0.6.0        | Project profiles (`--type package`, `--type cli`, `--type scientific`)   |

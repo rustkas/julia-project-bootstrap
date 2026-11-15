@@ -1,7 +1,8 @@
 # Argument parser for the `new` command.
 # Returns a NamedTuple (name, parent, version, dry_run).
 # Raises an Error if arguments are invalid.
-function parse_new_args(args::Vector{String})
+
+function parse_new_args(args::AbstractVector{<:AbstractString})
     name = nothing
     parent = pwd()
     version = v"0.1.0"
@@ -13,10 +14,14 @@ function parse_new_args(args::Vector{String})
         if arg == "--path"
             i += 1
             i <= length(args) || error("--path requires a value")
+            startswith(args[i], "-") &&
+                error("--path requires a directory, got: $(args[i])")
             parent = args[i]
         elseif arg == "--version"
             i += 1
             i <= length(args) || error("--version requires a value")
+            startswith(args[i], "-") &&
+                error("--version requires a semver, got: $(args[i])")
             try
                 version = VersionNumber(args[i])
             catch

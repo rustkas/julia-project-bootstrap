@@ -6,19 +6,9 @@ function project_toml(spec::ProjectSpec)
         "uuid"    => string(spec.uuid),
         "version" => string(spec.version),
         "compat"  => Dict("julia" => "1.13"),
-        "workspace" => Dict("projects" => ["test"])
+        "workspace" => Dict("projects" => ["test", "docs"])
     )
     io = IOBuffer(); TOML.print(io, data); return String(take!(io))
-end
-
-function source_template(spec::ProjectSpec)
-    return """
-    module $(spec.name)
-
-    greet() = println("Hello from $(spec.name)!")
-
-    end # module
-    """
 end
 
 function test_project_toml(spec::ProjectSpec)
@@ -72,11 +62,89 @@ end
 
 function gitignore_template()
     return """
+    docs/build/
+    docs/Manifest.toml
+    benchmarks/Manifest.toml
     test/Manifest.toml
     *.jl.cov
     *.jl.*.cov
     *.jl.mem
     .vscode/
     .idea/
+    """
+end
+
+function docs_project_toml(spec::ProjectSpec)
+    data = Dict{String,Any}(
+        "deps" => Dict(
+            "Documenter" => "e30172f5-a6a5-5a46-863b-614d45cd2de4",
+            spec.name    => string(spec.uuid)
+        ),
+        "sources" => Dict(
+            spec.name => Dict("path" => "..")
+        )
+    )
+    io = IOBuffer(); TOML.print(io, data); return String(take!(io))
+end
+
+function docs_make_template(spec::ProjectSpec)
+    return """
+    using Documenter
+    using $(spec.name)
+
+    makedocs(
+        sitename = "$(spec.name).jl",
+        modules  = [$(spec.name)],
+        pages    = [
+            "Home" => "index.md",
+            "API"  => "api.md",
+        ],
+        remotes  = nothing,
+        doctest  = true,
+        format = Documenter.HTML(
+            edit_link = nothing,
+            repolink  = nothing,
+        ),
+    )
+    """
+end
+
+function docs_index_template(spec::ProjectSpec)
+    return """
+    # $(spec.name).jl
+
+    Documentation for $(spec.name).
+
+    ## Getting started
+
+    ```julia
+    using $(spec.name)
+    $(spec.name).greet()
+    ```
+    """
+end
+
+function docs_api_template(spec::ProjectSpec)
+    return """
+    # API Reference
+
+    ```@docs
+    $(spec.name).greet
+    ```
+    """
+end
+
+function source_template(spec::ProjectSpec)
+    return """
+    module $(spec.name)
+
+    \"\"\"
+        greet()
+
+    Print a greeting for $(spec.name).
+    \"\"\"
+    greet() = println("Hello from $(spec.name)!")
+
+    end # module
     """
 end
