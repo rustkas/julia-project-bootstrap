@@ -3,7 +3,7 @@ module JuliaProjectBootstrap
 using TOML
 using UUIDs
 
-const VERSION = v"0.4.3"
+const VERSION = v"0.5.0"
 
 include("Validation.jl")
 include("ArgsParser.jl")
