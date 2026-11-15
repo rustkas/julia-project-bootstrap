@@ -51,14 +51,14 @@ using JuliaProjectBootstrap: parse_new_args
         o = parse_new_args(["ThermoCalc", "--dry-run"])
         @test o.dry_run
 
-        @test_throws Exception parse_new_args(String[])
-        @test_throws Exception parse_new_args(["A", "B"])
-        @test_throws Exception parse_new_args(["A", "--version", "bad"])
-        @test_throws Exception parse_new_args(["A", "--unknown"])
-        @test_throws Exception parse_new_args(["A", "--path"])
-        @test_throws Exception parse_new_args(["A", "--path", "--dry-run"])
-        @test_throws Exception parse_new_args(["A", "--version"])
-        @test_throws Exception parse_new_args(["A", "--version", "--dry-run"])
+        @test_throws ArgumentError parse_new_args(String[])
+        @test_throws ArgumentError parse_new_args(["A", "B"])
+        @test_throws ArgumentError parse_new_args(["A", "--version", "bad"])
+        @test_throws ArgumentError parse_new_args(["A", "--unknown"])
+        @test_throws ArgumentError parse_new_args(["A", "--path"])
+        @test_throws ArgumentError parse_new_args(["A", "--path", "--dry-run"])
+        @test_throws ArgumentError parse_new_args(["A", "--version"])
+        @test_throws ArgumentError parse_new_args(["A", "--version", "--dry-run"])
     end
 
     @testset "CLI --version disambiguation" begin
@@ -233,18 +233,27 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    @testset "Integration: docs environment" begin
+    @testset "Integration: sub-environments" begin
         mktempdir() do parent
-            spec = ProjectSpec("DocsProbe"; parent=parent)
+            spec = ProjectSpec("EnvProbe"; parent=parent)
             create_project(spec)
 
+            # One workspace, one instantiate, then switch between members.
+            # This replaces two separate mktempdir + Pkg.instantiate cycles
+            # with one, cutting ~5 s per run.
             code = """
             using Pkg
             Pkg.instantiate()
+
             Pkg.activate("docs")
             using Documenter
             using $(spec.name)
             println("docs environment OK")
+
+            Pkg.activate("benchmarks")
+            using BenchmarkTools
+            using $(spec.name)
+            println("benchmarks environment OK")
             """
             out = withenv(
                 "JULIA_LOAD_PATH" => nothing,
@@ -255,6 +264,7 @@ using JuliaProjectBootstrap: parse_new_args
                 end
             end
             @test occursin("docs environment OK", out)
+            @test occursin("benchmarks environment OK", out)
         end
     end
 
@@ -286,31 +296,6 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    @testset "Integration: benchmarks environment" begin
-        mktempdir() do parent
-            spec = ProjectSpec("BenchProbe"; parent=parent)
-            create_project(spec)
-
-            code = """
-            using Pkg
-            Pkg.instantiate()
-            Pkg.activate("benchmarks")
-            using BenchmarkTools
-            using $(spec.name)
-            println("benchmarks environment OK")
-            """
-            out = withenv(
-                "JULIA_LOAD_PATH" => nothing,
-                "JULIA_PROJECT" => nothing,
-            ) do
-                cd(spec.destination) do
-                    read(`$(Base.julia_cmd()) --startup-file=no --project=. -e $code`, String)
-                end
-            end
-            @test occursin("benchmarks environment OK", out)
-        end
-    end
-
     @testset "Integration: benchmarks run (opt-in)" begin
         flag = get(ENV, "JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS", "unset")
         @info "BENCHMARKS_RUN_TEST: flag=$flag"
@@ -337,7 +322,6 @@ using JuliaProjectBootstrap: parse_new_args
                 @test occursin("BENCHMARK_COMPLETED", out)
             end
         end
-        @info "BENCHMARKS_RUN_TEST: completed"
     end
 
     @testset "Integration: refuses existing destination" begin

@@ -2,7 +2,7 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.4.0** — see [Roadmap](#roadmap) for details.
+**Latest release: v0.4.1** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -12,8 +12,10 @@ a valid, reproducible project layout.
 
 ## Requirements
 
-- Julia 1.13 or newer
-- Git (optional, for versioning generated projects)
+- Julia 1.13 or newer — required by both the generator and the projects
+  it produces
+- Git (optional — needed for `release.jl` checks and for versioning
+  generated projects)
 
 The generator itself has **no third-party dependencies** — only Julia
 standard libraries (`Pkg`, `TOML`, `UUIDs`). Generated projects declare
@@ -101,12 +103,16 @@ cd ThermoCalc
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 ```
 
-Note: because `test`, `docs`, and `benchmarks` are members of the root
-Workspace, a single `Pkg.instantiate()` at the workspace root resolves
-dependencies for **all** of them. This installs `Documenter.jl` and
-`BenchmarkTools.jl` even if you only work on the package itself. Their
-artefacts are isolated per environment — none of these packages becomes
-a dependency of the root package.
+> **Design tradeoff: one Workspace, one `Manifest.toml`.** Because
+> `test`, `docs`, and `benchmarks` are members of the root Workspace,
+> a single `Pkg.instantiate()` at the workspace root resolves
+> dependencies for **all** of them. This installs `Documenter.jl` and
+> `BenchmarkTools.jl` even if you only work on the package itself.
+> The alternative — per-child `Manifest.toml` — would isolate the
+> install cost but break the single-version guarantee that Workspaces
+> provide. We chose the single Manifest; their artefacts remain
+> isolated per environment, and none of these packages becomes a
+> dependency of the root package.
 
 Load the module:
 
@@ -152,7 +158,9 @@ The generated project follows the modern Julia 1.13+ model:
 
 - **Root `Project.toml`** declares name, UUID (generated automatically),
   version, `[compat] julia = "1.13"`, and a `[workspace]` section listing
-  `test`, `docs`, and `benchmarks`.
+  `test`, `docs`, and `benchmarks`. `Test`, `Documenter`, and
+  `BenchmarkTools` are **never** added to root `[deps]` — this invariant
+  is enforced by `verify_project`.
 - **`test/Project.toml`** registers the parent package through `[sources]`
   (`ThermoCalc = {path = ".."}`) and `Test` as dependencies.
 - **`docs/Project.toml`** registers `Documenter.jl` and the parent package
@@ -249,15 +257,15 @@ path = create_project(spec)
 
 Exported symbols:
 
-| Symbol                                     | Purpose                                         |
-| ------------------------------------------ | ----------------------------------------------- |
-| `ProjectSpec(name; parent, version, uuid)` | Describe a project to create                    |
-| `validate_name(name)`                      | Return `true` or throw `ArgumentError`          |
-| `validate_destination(path)`               | Check that the destination can be created       |
-| `create_project(spec)`                     | Write the project to disk and return its path   |
-| `verify_project(spec)`                     | Check an existing project for consistency       |
-| `parse_new_args(args)`                     | Parse `new` command arguments into a NamedTuple |
-| `version()`                                | Return the library version                      |
+| Symbol                                     | Purpose                                                    |
+| ------------------------------------------ | ---------------------------------------------------------- |
+| `ProjectSpec(name; parent, version, uuid)` | Describe a project to create                               |
+| `validate_name(name)`                      | Return `true` or throw `ArgumentError`                     |
+| `validate_destination(path)`               | Check that the destination can be created                  |
+| `create_project(spec)`                     | Write the project to disk and return its path              |
+| `verify_project(spec)`                     | Check an existing project for consistency                  |
+| `parse_new_args(args)`                     | Parse `new` arguments; throws `ArgumentError` on bad input |
+| `version()`                                | Return the library version                                 |
 
 ## Development
 
@@ -274,13 +282,16 @@ The default test suite (114 tests) covers:
 - Name and destination validation.
 - `ProjectSpec` construction.
 - CLI argument parsing — including rejection of flag-like values for
-  `--path` and `--version`.
+  `--path` and `--version`. All user-input errors raise `ArgumentError`;
+  the test suite asserts the exact exception type.
 - `CLI --version disambiguation`: the global `--version` prints the
   library version, while `new ... --version X` sets the generated
   package version.
 - Integration: create a temporary project, load it in a separate Julia
   process, execute the generated CLI, verify the workspace configuration,
-  and check the `docs` and `benchmarks` sub-environments.
+  and check the `docs` and `benchmarks` sub-environments in one
+  consolidated `sub-environments` test (single `Pkg.instantiate`, then
+  environment switching).
 - `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated project
   to confirm the standard-library UUID is valid.
 
@@ -312,6 +323,7 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 JuliaProjectBootstrap/
 ├── Project.toml                  # package metadata and dependencies
 ├── Manifest.toml                 # resolved dependency versions
+├── LICENSE                       # MIT license
 ├── release.jl                    # version bump helper
 ├── src/
 │   ├── JuliaProjectBootstrap.jl  # public API
@@ -335,7 +347,7 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.4.0 "Benchmarks Environment" --test
+julia release.jl 0.4.1 "Release workflow hardening" --test
 ```
 
 The script:
@@ -352,10 +364,94 @@ The script:
 - optionally runs the test suite (`--test`).
 
 The bump is **transactional**: a snapshot of the affected files (including
-`Manifest.toml`) is taken before any write; if `Pkg.resolve()` or the
-optional test run fails, all files are restored to the pre-bump state.
+`Manifest.toml` and per-environment manifests if they exist) is taken
+before any write; if `Pkg.resolve()` or the optional test run fails, all
+files are restored to the pre-bump state. If the restore itself fails
+(unlikely), both the original error and the rollback error are reported
+and the backup directory is preserved for manual recovery. User-input
+errors (missing version, bad semver, dirty tree, existing tag) print
+the message and usage without a stack trace; internal invariant failures
+still raise exceptions with full context.
 
 The script does **not** create git commits or tags — those remain manual.
+
+## Release notes
+
+| Version   | Highlights                                                                                                                                                                                                                                                             |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide |
+| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                        |
+| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                               |
+| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                |
+| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                      |
+
+## Troubleshooting
+
+### `Package Pkg not found` when running a generated CLI inside `Pkg.test()`
+
+`Pkg.test()` isolates the test environment by overriding `JULIA_LOAD_PATH`
+without `@stdlib`. A subprocess started from within a test inherits this
+restriction and cannot find `Pkg`. If you write your own tests that spawn
+a Julia subprocess, unset the variable first:
+
+```julia
+withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+    read(`$(Base.julia_cmd()) --startup-file=no --project=... -e ...`, String)
+end
+```
+
+The generated `bin/<name>` script itself is correct; the issue only
+appears when it runs from inside a `Pkg.test` subprocess.
+
+### `julia-project-bootstrap: command not found` after `Pkg.Apps.develop`
+
+`Pkg.Apps.develop` places the shim in `~/.julia/bin`, which is not on
+`PATH` by default. Either add it permanently:
+
+```bash
+echo 'export PATH="$HOME/.julia/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+or run from source instead:
+
+```bash
+julia --project=JuliaProjectBootstrapCLI -m JuliaProjectBootstrapCLI --help
+```
+
+### `verify_project` fails after manual edits
+
+`verify_project` is strict by design — it checks file presence, UUID
+matches, `[workspace]` membership, `[sources]` paths, the CLI executable
+bit, and (since v0.4.1) that `Test`/`Documenter`/`BenchmarkTools` are
+absent from root `[deps]`. If you edited a generated project and broke
+one of these invariants, the error message names the exact file and
+condition. Re-run `create_project` in a fresh directory if the project
+is not yet under version control.
+
+### Rollback of a failed `release.jl --test`
+
+`release.jl` snapshots the affected files (`Project.toml`, `CLI/Project.toml`,
+`src/JuliaProjectBootstrap.jl`, `Manifest.toml`, plus per-env manifests
+if they exist) before writing. If `Pkg.resolve()` or `Pkg.test()` fails,
+the files are restored from the snapshot. If the restore itself fails
+(unlikely), the original error is re-thrown together with the rollback
+error and the backup directory is kept for manual recovery.
+
+### `git` checks skipped
+
+`release.jl` uses `git rev-parse --is-inside-work-tree`. If git is not
+installed or the directory is not a git worktree, the dirty-tree and
+tag-existence checks are skipped with a warning. The release still
+proceeds — this is useful when developing outside version control, but
+**not** recommended for released code.
+
+### Slow first `Pkg.test()`
+
+The first run downloads `Documenter.jl`, `BenchmarkTools.jl`, and their
+artefacts (~5–15 s). Subsequent runs use the local depot and take ~15 s
+for the full default suite. The opt-in `FULL_DOCS` / `FULL_BENCHMARKS`
+suites add real `makedocs` / `@benchmark` runs on top of that.
 
 ## Roadmap
 
@@ -365,11 +461,11 @@ The script does **not** create git commits or tags — those remain manual.
 | **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project` |
 | **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                       |
 | **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                |
+| **0.4.1** ✅ | Release workflow hardening; license; troubleshooting                     |
 | 0.5.0        | Julia Apps in generated projects; Git init; GitHub Actions               |
 | 0.6.0        | Project profiles (`--type package`, `--type cli`, `--type scientific`)   |
 | 1.0.0        | Full scientific and engineering project generator                        |
 
 ## License
 
-Not yet specified. A `LICENSE` file should be added before publishing
-this repository.
+MIT — see [LICENSE](LICENSE).

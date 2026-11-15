@@ -1,6 +1,6 @@
 # Argument parser for the `new` command.
 # Returns a NamedTuple (name, parent, version, dry_run).
-# Raises an Error if arguments are invalid.
+# Throws ArgumentError if arguments are invalid.
 
 function parse_new_args(args::AbstractVector{<:AbstractString})
     name = nothing
@@ -13,31 +13,35 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
         arg = args[i]
         if arg == "--path"
             i += 1
-            i <= length(args) || error("--path requires a value")
+            i <= length(args) ||
+                throw(ArgumentError("--path requires a value"))
             startswith(args[i], "-") &&
-                error("--path requires a directory, got: $(args[i])")
+                throw(ArgumentError("--path requires a directory, got: $(args[i])"))
             parent = args[i]
         elseif arg == "--version"
             i += 1
-            i <= length(args) || error("--version requires a value")
+            i <= length(args) ||
+                throw(ArgumentError("--version requires a value"))
             startswith(args[i], "-") &&
-                error("--version requires a semver, got: $(args[i])")
+                throw(ArgumentError("--version requires a semver, got: $(args[i])"))
             try
                 version = VersionNumber(args[i])
             catch
-                error("Invalid version: $(args[i]) (expected semver like 0.1.0)")
+                throw(ArgumentError("Invalid version: $(args[i]) (expected semver like 0.1.0)"))
             end
         elseif arg == "--dry-run"
             dry_run = true
         elseif startswith(arg, "-")
-            error("Unknown option: $arg")
+            throw(ArgumentError("Unknown option: $arg"))
         else
-            name === nothing || error("Multiple project names given")
+            name === nothing ||
+                throw(ArgumentError("Multiple project names given"))
             name = arg
         end
         i += 1
     end
 
-    name === nothing && error("Project name required")
+    name === nothing &&
+        throw(ArgumentError("Project name required"))
     return (; name, parent, version, dry_run)
 end

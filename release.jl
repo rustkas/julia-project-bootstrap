@@ -2,9 +2,24 @@
 # Usage: julia release.jl <version> [message] [--test] [--allow-dirty]
 #
 # Bumps the package version in three places, resolves the workspace,
-# and prints the commit/tag commands. Does NOT run git commands itself.
+# and prints the commit/tag commands. Does NOT run git commands that
+# modify the repository — those remain manual.
 using TOML
 using Pkg
+
+const USAGE = """
+Usage: julia release.jl <version> [message] [--test] [--allow-dirty]
+
+  --test          Run Pkg.test() after bumping (transactional)
+  --allow-dirty   Allow running on a dirty git working tree
+"""
+
+function usage_error(msg::AbstractString)
+    println(stderr, "Error: ", msg)
+    println(stderr)
+    print(stderr, USAGE)
+    exit(1)
+end
 
 function bump_toml(path::AbstractString, version::VersionNumber)
     p = TOML.parsefile(path)
@@ -26,22 +41,33 @@ function bump_source(path::AbstractString, version::VersionNumber)
         error("Bump verification failed for $path")
 end
 
-function dirty_files()
-    try
-        out = read(`git status --porcelain`, String)
-        [strip(line[4:end]) for line in split(out, '\n') if !isempty(strip(line))]
+# Returns (:ok, files) if inside a git worktree, (:not_git, []) otherwise.
+# Throws on unexpected git errors — never silently treats them as "clean".
+function git_worktree_status()
+    rev = try
+        read(`git rev-parse --is-inside-work-tree`, String)
     catch
-        String[]
+        return (:not_git, String[])
     end
+    strip(rev) == "true" || return (:not_git, String[])
+
+    out = try
+        read(`git status --porcelain`, String)
+    catch e
+        error("git status failed: $e. Cannot verify working tree state.")
+    end
+    files = [strip(line[4:end]) for line in split(out, '\n') if !isempty(strip(line))]
+    return (:ok, files)
 end
 
-function existing_tag(version::VersionNumber)
-    try
-        t = strip(read(`git tag -l v$version`, String))
-        isempty(t) ? nothing : t
-    catch
-        nothing
+function git_tag_exists(version::VersionNumber)
+    tag = "v$version"
+    out = try
+        read(`git tag -l $tag`, String)
+    catch e
+        error("git tag -l failed: $e. Cannot check tag existence.")
     end
+    return !isempty(strip(out))
 end
 
 function main(args)
@@ -55,32 +81,31 @@ function main(args)
         elseif a == "--allow-dirty"
             allow_dirty = true
         elseif a == "-h" || a == "--help"
-            println("Usage: julia release.jl <version> [message] [--test] [--allow-dirty]")
-            println()
-            println("  --test          Run Pkg.test() after bumping (transactional)")
-            println("  --allow-dirty   Allow running on a dirty git working tree")
+            print(stdout, USAGE)
             return
         elseif startswith(a, "-")
-            error("Unknown flag: $a")
+            usage_error("Unknown flag: $a")
         else
             push!(positional, a)
         end
     end
 
     isempty(positional) &&
-        error("Usage: julia release.jl <version> [message] [--test] [--allow-dirty]")
+        usage_error("Missing <version> argument")
+    length(positional) <= 2 ||
+        usage_error("Too many positional arguments: expected <version> [message], got $(length(positional))")
 
     version = try
         VersionNumber(positional[1])
     catch
-        error("Invalid version: $(positional[1]) (expected semver, e.g. 0.4.0)")
+        usage_error("Invalid version: $(positional[1]) (expected semver, e.g. 0.4.1)")
     end
     message = length(positional) >= 2 ? positional[2] : "Release v$version"
 
     # --- Pre-flight checks (fail early, before touching anything) ---
     for f in ("Project.toml", "src/JuliaProjectBootstrap.jl",
               "JuliaProjectBootstrapCLI/Project.toml")
-        isfile(f) || error("Run from the repository root: $f not found")
+        isfile(f) || usage_error("Run from the repository root: $f not found")
     end
 
     occursin(r"const\s+VERSION\s*=\s*v\"[^\"]+\"",
@@ -89,11 +114,10 @@ function main(args)
 
     current = VersionNumber(TOML.parsefile("Project.toml")["version"])
     version > current ||
-        error("New version ($version) must be greater than current ($current)")
+        usage_error("New version ($version) must be greater than current ($current)")
 
-    in_git = isdir(".git")
-    if in_git
-        dirty = dirty_files()
+    status, dirty = git_worktree_status()
+    if status == :ok
         if !allow_dirty && !isempty(dirty)
             println(stderr, "Working tree is dirty ($(length(dirty)) file(s)):")
             for f in dirty
@@ -104,15 +128,15 @@ function main(args)
             println(stderr, "  1. Review and commit:   git status && git diff")
             println(stderr, "  2. Stash temporary work: git stash push -u")
             println(stderr, "  3. Bypass this check:    julia release.jl $version \"$message\" --allow-dirty")
-            error("Aborted: dirty working tree")
+            exit(1)
         end
         if allow_dirty && !isempty(dirty)
             @warn "Proceeding on dirty tree ($(length(dirty)) file(s)) because --allow-dirty was passed." files=dirty
         end
-
-        tag = existing_tag(version)
-        tag === nothing ||
-            error("Git tag $tag already exists. Delete it first: git tag -d $tag")
+        git_tag_exists(version) &&
+            usage_error("Git tag v$version already exists. Delete it first: git tag -d v$version")
+    else
+        @warn "Not a git repository (or git unavailable). Skipping working tree and tag checks."
     end
 
     # --- Transactional bump ---
@@ -163,8 +187,19 @@ function main(args)
             Pkg.test()
         end
     catch e
-        restore!()
+        try
+            restore!()
+        catch restore_err
+            @error "Rollback FAILED. Original error: $e. Rollback error: $restore_err. Backup still at $backup_dir"
+            rethrow(e)
+        end
         rethrow(e)
+    finally
+        try
+            rm(backup_dir; recursive=true, force=true)
+        catch
+            @warn "Could not clean up backup directory $backup_dir"
+        end
     end
 
     println()

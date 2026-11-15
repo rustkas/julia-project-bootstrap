@@ -69,18 +69,25 @@ function verify_project(spec::ProjectSpec)
     project["uuid"]    == string(spec.uuid)    || error("UUID mismatch")
     project["version"] == string(spec.version) || error("Version mismatch")
 
-    # 3. Workspace must include "test", "docs", and "benchmarks"
+    # 3. Root dependency isolation: auxiliary tools must not leak into the package
+    root_deps = get(project, "deps", Dict{String,Any}())
+    for forbidden in ("Test", "Documenter", "BenchmarkTools")
+        haskey(root_deps, forbidden) &&
+            error("$forbidden must not be a root dependency")
+    end
+
+    # 4. Workspace must include "test", "docs", and "benchmarks"
     haskey(project, "workspace") || error("Missing [workspace]")
     ws = project["workspace"]["projects"]
     "test" in ws       || error("[workspace] must include \"test\"")
     "docs" in ws       || error("[workspace] must include \"docs\"")
     "benchmarks" in ws || error("[workspace] must include \"benchmarks\"")
 
-    # 4. No legacy sections
+    # 5. No legacy sections
     haskey(project, "extras")  && error("Legacy section [extras] found")
     haskey(project, "targets") && error("Legacy section [targets] found")
 
-    # 5. test/Project.toml: [sources] with path = ".."
+    # 6. test/Project.toml: [sources] with path = ".."
     test_project = TOML.parsefile(joinpath(destination, "test", "Project.toml"))
     haskey(test_project, "deps")                       || error("test/Project.toml missing [deps]")
     haskey(test_project["deps"], spec.name)            || error("test/Project.toml missing $(spec.name)")
@@ -93,7 +100,7 @@ function verify_project(spec::ProjectSpec)
     haskey(test_project["sources"], spec.name)         || error("[sources] missing entry for $(spec.name)")
     test_project["sources"][spec.name]["path"] == ".." || error("[sources] path must be \"..\"")
 
-    # 6. docs/Project.toml: Documenter + parent package via [sources]
+    # 7. docs/Project.toml: Documenter + parent package via [sources]
     docs_project = TOML.parsefile(joinpath(destination, "docs", "Project.toml"))
     haskey(docs_project, "deps")                || error("docs/Project.toml missing [deps]")
     haskey(docs_project["deps"], "Documenter")  || error("docs/Project.toml missing Documenter")
@@ -107,7 +114,7 @@ function verify_project(spec::ProjectSpec)
     docs_project["sources"][spec.name]["path"] == ".." ||
         error("docs/Project.toml [sources] path must be \"..\"")
 
-    # 7. benchmarks/Project.toml: BenchmarkTools + parent package via [sources]
+    # 8. benchmarks/Project.toml: BenchmarkTools + parent package via [sources]
     bench_project = TOML.parsefile(joinpath(destination, "benchmarks", "Project.toml"))
     haskey(bench_project, "deps")                     || error("benchmarks/Project.toml missing [deps]")
     haskey(bench_project["deps"], "BenchmarkTools")   || error("benchmarks/Project.toml missing BenchmarkTools")
@@ -121,7 +128,7 @@ function verify_project(spec::ProjectSpec)
     bench_project["sources"][spec.name]["path"] == ".." ||
         error("benchmarks/Project.toml [sources] path must be \"..\"")
 
-    # 8. CLI executable bit
+    # 9. CLI executable bit
     cli = joinpath(destination, "bin", lowercase(spec.name))
     (filemode(cli) & 0o111) != 0 || error("CLI is not executable")
 
