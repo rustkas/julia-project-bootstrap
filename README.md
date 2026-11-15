@@ -2,7 +2,7 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.4.1** — see [Release notes](#release-notes) for details.
+**Latest release: v0.4.2** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -198,7 +198,7 @@ The generated project follows the modern Julia 1.13+ model:
 - **`bin/<name>`** is an ordinary Julia script that activates the local
   project. The native Julia Apps mechanism (`[apps]` and `Pkg.Apps`) is
   used by the generator's own CLI, but is not yet emitted into generated
-  projects (planned for 0.5.0).
+  projects (planned for 0.6.0).
 - **The generated module exports `greet()` and `square(x)`** — a small
   greeting for CLI demonstration and a trivial function to exercise the
   benchmark and doctest infrastructure out of the box.
@@ -222,7 +222,8 @@ julia-project-bootstrap --help
 
 Options that take a value (`--path`, `--version`) reject flag-like
 arguments, so `--path --dry-run` is reported as an error rather than
-silently consuming `--dry-run` as the path.
+silently consuming `--dry-run` as the path. Duplicate options are also
+rejected (`--path a --path b` raises `ArgumentError`) as of 0.4.2.
 
 ### Examples
 
@@ -277,13 +278,14 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (114 tests) covers:
+The default test suite (121 tests) covers:
 
 - Name and destination validation.
 - `ProjectSpec` construction.
 - CLI argument parsing — including rejection of flag-like values for
-  `--path` and `--version`. All user-input errors raise `ArgumentError`;
-  the test suite asserts the exact exception type.
+  `--path`/`--version` and rejection of duplicate options. All user-input
+  errors raise `ArgumentError`; the test suite asserts the exact exception
+  type.
 - `CLI --version disambiguation`: the global `--version` prints the
   library version, while `new ... --version X` sets the generated
   package version.
@@ -292,6 +294,11 @@ The default test suite (114 tests) covers:
   and check the `docs` and `benchmarks` sub-environments in one
   consolidated `sub-environments` test (single `Pkg.instantiate`, then
   environment switching).
+- `verify_project: workspace structure`: corrupts `[workspace]` in a
+  generated `Project.toml` in three ways — missing `projects` key,
+  string instead of array, and mixed-type array (`["test", 123]`) — and
+  confirms `verify_project` fails each time with a clear message, then
+  restores the file and confirms it passes again.
 - `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated project
   to confirm the standard-library UUID is valid.
 
@@ -299,10 +306,10 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **114** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **116** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **116** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **118** | +4                                                                   |
+| default                                     | **121** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **123** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **123** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **125** | +4                                                                   |
 
 ```bash
 # Documentation build
@@ -347,7 +354,7 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.4.1 "Release workflow hardening" --test
+julia release.jl 0.4.2 "Release workflow fixes" --test
 ```
 
 The script:
@@ -363,27 +370,42 @@ The script:
   environments;
 - optionally runs the test suite (`--test`).
 
+Git detection (since 0.4.2) distinguishes three states:
+
+| State                         | Behaviour                                 |
+| ----------------------------- | ----------------------------------------- |
+| Inside a git worktree         | Full dirty-tree and tag-existence checks  |
+| Git installed, not a worktree | Warning, checks skipped, release proceeds |
+| Git not found in `PATH`       | Warning, checks skipped, release proceeds |
+
+Unexpected git failures (e.g. `git status` returning non-zero inside a
+worktree) raise an exception with full context rather than being treated
+as "clean".
+
 The bump is **transactional**: a snapshot of the affected files (including
 `Manifest.toml` and per-environment manifests if they exist) is taken
-before any write; if `Pkg.resolve()` or the optional test run fails, all
-files are restored to the pre-bump state. If the restore itself fails
-(unlikely), both the original error and the rollback error are reported
-and the backup directory is preserved for manual recovery. User-input
-errors (missing version, bad semver, dirty tree, existing tag) print
-the message and usage without a stack trace; internal invariant failures
-still raise exceptions with full context.
+before any write. If backup creation itself fails part-way, the original
+files are untouched and no rollback is attempted (since 0.4.2). If
+`Pkg.resolve()` or the optional test run fails **after** a complete
+backup, all files are restored to the pre-bump state. If the restore
+itself fails (unlikely), the original error and the rollback error are
+reported and **the backup directory is preserved for manual recovery**
+(not deleted). User-input errors (missing version, bad semver, dirty
+tree, existing tag) print the message and usage without a stack trace;
+internal invariant failures still raise exceptions with full context.
 
 The script does **not** create git commits or tags — those remain manual.
 
 ## Release notes
 
-| Version   | Highlights                                                                                                                                                                                                                                                             |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide |
-| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                        |
-| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                               |
-| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                |
-| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                      |
+| Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.4.2** | `release.jl` skips rollback when backup creation itself fails (existing `Manifest.toml` no longer deleted); preserves backup directory on rollback failure (message now matches behaviour); git detection classifies "unavailable" / "not a worktree" / "error" separately; `ArgsParser` rejects duplicate options; `verify_project` validates `[workspace]` table structure and `projects` array type (accepts `Vector{Any}` with string elements, rejects string, mixed-type array, and non-table) |
+| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide                                                                                                                                                                                                                               |
+| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## Troubleshooting
 
@@ -422,29 +444,46 @@ julia --project=JuliaProjectBootstrapCLI -m JuliaProjectBootstrapCLI --help
 ### `verify_project` fails after manual edits
 
 `verify_project` is strict by design — it checks file presence, UUID
-matches, `[workspace]` membership, `[sources]` paths, the CLI executable
-bit, and (since v0.4.1) that `Test`/`Documenter`/`BenchmarkTools` are
-absent from root `[deps]`. If you edited a generated project and broke
-one of these invariants, the error message names the exact file and
-condition. Re-run `create_project` in a fresh directory if the project
-is not yet under version control.
+matches, `[workspace]` membership and structure, `[sources]` paths, the
+CLI executable bit, and (since v0.4.1) that `Test`/`Documenter`/`BenchmarkTools`
+are absent from root `[deps]`. Since v0.4.2 it also verifies that
+`[workspace]` is a table, that `projects` exists, and that it is an
+array of strings (`Vector{Any}` with string elements is accepted;
+strings, mixed-type arrays, and non-table `[workspace]` are rejected
+with a clear `ErrorException` rather than a raw `KeyError` or
+`MethodError`). If you edited a generated project and broke one of
+these invariants, the error message names the exact file and condition.
+Re-run `create_project` in a fresh directory if the project is not yet
+under version control.
 
 ### Rollback of a failed `release.jl --test`
 
 `release.jl` snapshots the affected files (`Project.toml`, `CLI/Project.toml`,
 `src/JuliaProjectBootstrap.jl`, `Manifest.toml`, plus per-env manifests
-if they exist) before writing. If `Pkg.resolve()` or `Pkg.test()` fails,
-the files are restored from the snapshot. If the restore itself fails
-(unlikely), the original error is re-thrown together with the rollback
-error and the backup directory is kept for manual recovery.
+if they exist) before writing. Two rollback cases are distinguished
+since v0.4.2:
+
+- **Backup incomplete** (a `cp` failed part-way): the original files
+  were never modified; `restore!()` is **not** called, so an existing
+  `Manifest.toml` that failed to copy is left intact (previously it was
+  deleted by the cleanup loop).
+- **Backup complete, then failure**: `restore!()` runs. If the restore
+  itself fails (unlikely), both errors are reported and the backup
+  directory is **preserved** so files can be recovered manually.
 
 ### `git` checks skipped
 
-`release.jl` uses `git rev-parse --is-inside-work-tree`. If git is not
-installed or the directory is not a git worktree, the dirty-tree and
-tag-existence checks are skipped with a warning. The release still
-proceeds — this is useful when developing outside version control, but
-**not** recommended for released code.
+`release.jl` uses `git rev-parse --is-inside-work-tree` (after
+`Sys.which("git")` to detect the binary). Three states are distinguished:
+
+- Inside a worktree — full checks;
+- Git installed but directory is not a worktree — skipped with a warning;
+- Git not found in `PATH` — skipped with a warning.
+
+The release still proceeds in the last two cases — useful when developing
+outside version control, but **not** recommended for released code. An
+unexpected git failure inside a worktree raises an exception (it is
+never silently treated as "clean").
 
 ### Slow first `Pkg.test()`
 
@@ -455,16 +494,18 @@ suites add real `makedocs` / `@benchmark` runs on top of that.
 
 ## Roadmap
 
-| Version      | Features                                                                 |
-| ------------ | ------------------------------------------------------------------------ |
-| **0.1.0** ✅ | Package + Workspace + Tests + CLI                                        |
-| **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project` |
-| **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                       |
-| **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                |
-| **0.4.1** ✅ | Release workflow hardening; license; troubleshooting                     |
-| 0.5.0        | Julia Apps in generated projects; Git init; GitHub Actions               |
-| 0.6.0        | Project profiles (`--type package`, `--type cli`, `--type scientific`)   |
-| 1.0.0        | Full scientific and engineering project generator                        |
+| Version      | Features                                                                            |
+| ------------ | ----------------------------------------------------------------------------------- |
+| **0.1.0** ✅ | Package + Workspace + Tests + CLI                                                   |
+| **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project`            |
+| **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                                  |
+| **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                           |
+| **0.4.1** ✅ | Release workflow hardening; license; troubleshooting                                |
+| **0.4.2** ✅ | Release workflow fixes; duplicate-option rejection; strict `[workspace]` validation |
+| 0.5.0        | Development-ready projects: safe Git init (AutoGit); GitHub Actions CI              |
+| 0.6.0        | Application support: separate `app/` package, Julia Apps (`[apps]`, `@main`)        |
+| 0.7.0        | Project profiles (`--type package`, `--type cli`, `--type scientific`)              |
+| 1.0.0        | Full scientific and engineering project generator                                   |
 
 ## License
 

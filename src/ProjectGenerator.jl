@@ -76,9 +76,16 @@ function verify_project(spec::ProjectSpec)
             error("$forbidden must not be a root dependency")
     end
 
-    # 4. Workspace must include "test", "docs", and "benchmarks"
-    haskey(project, "workspace") || error("Missing [workspace]")
-    ws = project["workspace"]["projects"]
+    # 4. Workspace structure and membership
+    haskey(project, "workspace") || error("Missing [workspace] section")
+    workspace = project["workspace"]
+    workspace isa AbstractDict ||
+        error("[workspace] must be a table, got $(typeof(workspace))")
+    haskey(workspace, "projects") ||
+        error("[workspace] section missing \"projects\" key")
+    ws = workspace["projects"]
+    (ws isa AbstractVector && all(x -> x isa AbstractString, ws)) ||
+        error("[workspace].projects must be an array of strings, got $(typeof(ws))")
     "test" in ws       || error("[workspace] must include \"test\"")
     "docs" in ws       || error("[workspace] must include \"docs\"")
     "benchmarks" in ws || error("[workspace] must include \"benchmarks\"")

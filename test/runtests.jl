@@ -59,6 +59,11 @@ using JuliaProjectBootstrap: parse_new_args
         @test_throws ArgumentError parse_new_args(["A", "--path", "--dry-run"])
         @test_throws ArgumentError parse_new_args(["A", "--version"])
         @test_throws ArgumentError parse_new_args(["A", "--version", "--dry-run"])
+
+        # Duplicate options are rejected (0.4.2)
+        @test_throws ArgumentError parse_new_args(["A", "--path", "/a", "--path", "/b"])
+        @test_throws ArgumentError parse_new_args(["A", "--version", "0.2.0", "--version", "0.3.0"])
+        @test_throws ArgumentError parse_new_args(["A", "--dry-run", "--dry-run"])
     end
 
     @testset "CLI --version disambiguation" begin
@@ -204,6 +209,43 @@ using JuliaProjectBootstrap: parse_new_args
             @test occursin("ThermoCalc started!", cli_out)
             @test occursin("Hello from ThermoCalc!", cli_out)
 
+            @test verify_project(spec)
+        end
+    end
+
+    @testset "verify_project: workspace structure" begin
+        mktempdir() do parent
+            spec = ProjectSpec("WsProbe"; parent=parent)
+            create_project(spec)
+
+            proj_path = joinpath(spec.destination, "Project.toml")
+            original = read(proj_path, String)
+
+            # 1. Missing "projects" key — verify_project must fail with a
+            #    clear message (not a raw KeyError).
+            project = TOML.parsefile(proj_path)
+            delete!(project["workspace"], "projects")
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 2. "projects" is a string (wrong type).
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["workspace"]["projects"] = "test"
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 3. "projects" is a mixed-type array (valid TOML, wrong for us).
+            #    Written via raw text replacement because TOML.print may
+            #    reject heterogeneous arrays; the array text emitted by
+            #    TOML.print for Vector{String} is matched verbatim.
+            write(proj_path, replace(original,
+                "[\"test\", \"docs\", \"benchmarks\"]" =>
+                "[\"test\", 123]"))
+            @test_throws ErrorException verify_project(spec)
+
+            # 4. Restore — verify_project passes again.
+            write(proj_path, original)
             @test verify_project(spec)
         end
     end

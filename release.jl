@@ -41,15 +41,18 @@ function bump_source(path::AbstractString, version::VersionNumber)
         error("Bump verification failed for $path")
 end
 
-# Returns (:ok, files) if inside a git worktree, (:not_git, []) otherwise.
-# Throws on unexpected git errors — never silently treats them as "clean".
+# Returns one of:
+#   (:ok, files)           — inside a git worktree, files is the dirty list
+#   (:not_git, [])         — git installed, directory is not a worktree
+#   (:git_unavailable, []) — git binary not found
+# Throws on unexpected git errors.
 function git_worktree_status()
-    rev = try
-        read(`git rev-parse --is-inside-work-tree`, String)
-    catch
+    Sys.which("git") === nothing && return (:git_unavailable, String[])
+
+    if !success(pipeline(`git rev-parse --is-inside-work-tree`,
+                         stdout=devnull, stderr=devnull))
         return (:not_git, String[])
     end
-    strip(rev) == "true" || return (:not_git, String[])
 
     out = try
         read(`git status --porcelain`, String)
@@ -135,8 +138,10 @@ function main(args)
         end
         git_tag_exists(version) &&
             usage_error("Git tag v$version already exists. Delete it first: git tag -d v$version")
-    else
-        @warn "Not a git repository (or git unavailable). Skipping working tree and tag checks."
+    elseif status == :not_git
+        @warn "Not inside a git worktree. Skipping working tree and tag checks."
+    else  # :git_unavailable
+        @warn "git not found in PATH. Skipping working tree and tag checks."
     end
 
     # --- Transactional bump ---
@@ -150,13 +155,8 @@ function main(args)
     ]
     backup_dir = mktempdir()
     backed_up  = String[]
-    for f in files_to_backup
-        if isfile(f)
-            cp(f, joinpath(backup_dir, replace(f, "/" => "__")); force=true)
-            push!(backed_up, f)
-        end
-    end
-    @info "Backed up $(length(backed_up)) file(s) to $backup_dir"
+    backup_complete = false
+    preserve_backup = false
 
     restore!() = begin
         for f in backed_up
@@ -172,6 +172,16 @@ function main(args)
     end
 
     try
+        # Backup — inside try, so a failure here also cleans up
+        for f in files_to_backup
+            if isfile(f)
+                cp(f, joinpath(backup_dir, replace(f, "/" => "__")); force=true)
+                push!(backed_up, f)
+            end
+        end
+        backup_complete = true
+        @info "Backed up $(length(backed_up)) file(s) to $backup_dir"
+
         @info "Bumping $current → $version"
         bump_toml("Project.toml", version)
         bump_toml("JuliaProjectBootstrapCLI/Project.toml", version)
@@ -187,18 +197,28 @@ function main(args)
             Pkg.test()
         end
     catch e
-        try
-            restore!()
-        catch restore_err
-            @error "Rollback FAILED. Original error: $e. Rollback error: $restore_err. Backup still at $backup_dir"
-            rethrow(e)
+        # Rollback only when the backup is complete. If backup itself failed
+        # part-way, no original file was modified, and restore!() would
+        # incorrectly delete the original Manifest.toml (it was never copied).
+        if backup_complete && !isempty(backed_up)
+            try
+                restore!()
+            catch restore_err
+                preserve_backup = true
+                @error "Rollback FAILED. Original: $e. Rollback: $restore_err. Backup preserved at $backup_dir"
+                rethrow(e)
+            end
         end
         rethrow(e)
     finally
-        try
-            rm(backup_dir; recursive=true, force=true)
-        catch
-            @warn "Could not clean up backup directory $backup_dir"
+        if preserve_backup
+            @warn "Backup preserved for manual recovery" backup_dir
+        else
+            try
+                rm(backup_dir; recursive=true, force=true)
+            catch
+                @warn "Could not clean up backup directory $backup_dir"
+            end
         end
     end
 

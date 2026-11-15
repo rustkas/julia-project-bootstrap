@@ -1,17 +1,22 @@
 # Argument parser for the `new` command.
 # Returns a NamedTuple (name, parent, version, dry_run).
 # Throws ArgumentError if arguments are invalid.
+#
+# Since 0.4.2: duplicate options are rejected (e.g. `--path a --path b`).
 
 function parse_new_args(args::AbstractVector{<:AbstractString})
     name = nothing
     parent = pwd()
     version = v"0.1.0"
     dry_run = false
+    seen = Set{String}()
 
     i = 1
     while i <= length(args)
         arg = args[i]
         if arg == "--path"
+            arg in seen && throw(ArgumentError("Duplicate option: $arg"))
+            push!(seen, arg)
             i += 1
             i <= length(args) ||
                 throw(ArgumentError("--path requires a value"))
@@ -19,6 +24,8 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
                 throw(ArgumentError("--path requires a directory, got: $(args[i])"))
             parent = args[i]
         elseif arg == "--version"
+            arg in seen && throw(ArgumentError("Duplicate option: $arg"))
+            push!(seen, arg)
             i += 1
             i <= length(args) ||
                 throw(ArgumentError("--version requires a value"))
@@ -30,6 +37,8 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
                 throw(ArgumentError("Invalid version: $(args[i]) (expected semver like 0.1.0)"))
             end
         elseif arg == "--dry-run"
+            arg in seen && throw(ArgumentError("Duplicate option: $arg"))
+            push!(seen, arg)
             dry_run = true
         elseif startswith(arg, "-")
             throw(ArgumentError("Unknown option: $arg"))
