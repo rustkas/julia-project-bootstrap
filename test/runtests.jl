@@ -240,8 +240,7 @@ using JuliaProjectBootstrap: parse_new_args
             #    reject heterogeneous arrays; the array text emitted by
             #    TOML.print for Vector{String} is matched verbatim.
             write(proj_path, replace(original,
-                "[\"test\", \"docs\", \"benchmarks\"]" =>
-                "[\"test\", 123]"))
+                "[\"test\", \"docs\", \"benchmarks\"]" => "[\"test\", 123]"))
             @test_throws ErrorException verify_project(spec)
 
             # 4. Restore — verify_project passes again.
@@ -376,4 +375,40 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    @testset "verify_project: dependency structure" begin
+        mktempdir() do parent
+            spec = ProjectSpec("DepProbe"; parent=parent)
+            create_project(spec)
+
+            proj_path = joinpath(spec.destination, "test", "Project.toml")
+            original = read(proj_path, String)
+
+            # 1. [sources] entry is a string instead of a table.
+            #    Modify via TOML.parsefile + TOML.print — robust against
+            #    TOML.jl output formatting differences (nested `[sources.X]`
+            #    vs inline `{path = ".."}`).
+            project = TOML.parsefile(proj_path)
+            project["sources"][spec.name] = "invalid"
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 2. [sources] entry missing "path" key (empty table).
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["sources"][spec.name] = Dict{String,Any}()
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 3. [deps] replaced with a string.
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["deps"] = "invalid"
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 4. Restore — passes.
+            write(proj_path, original)
+            @test verify_project(spec)
+        end
+    end
 end

@@ -9,6 +9,7 @@ include("Validation.jl")
 include("ArgsParser.jl")
 include("ProjectSpec.jl")
 include("ProjectTemplates.jl")
+include("DependencyVerify.jl")
 include("ProjectGenerator.jl")
 
 export version, ProjectSpec, validate_name, validate_destination,

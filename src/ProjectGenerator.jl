@@ -94,46 +94,44 @@ function verify_project(spec::ProjectSpec)
     haskey(project, "extras")  && error("Legacy section [extras] found")
     haskey(project, "targets") && error("Legacy section [targets] found")
 
-    # 6. test/Project.toml: [sources] with path = ".."
+    # 6. test/Project.toml: [deps] and [sources] with path = ".."
     test_project = TOML.parsefile(joinpath(destination, "test", "Project.toml"))
-    haskey(test_project, "deps")                       || error("test/Project.toml missing [deps]")
-    haskey(test_project["deps"], spec.name)            || error("test/Project.toml missing $(spec.name)")
-    haskey(test_project["deps"], "Test")               || error("test/Project.toml missing Test")
-    test_project["deps"][spec.name] == string(spec.uuid) ||
+    test_deps = verify_deps_table(test_project, "test/Project.toml")
+    haskey(test_deps, spec.name) ||
+        error("test/Project.toml missing $(spec.name)")
+    haskey(test_deps, "Test") ||
+        error("test/Project.toml missing Test")
+    test_deps[spec.name] == string(spec.uuid) ||
         error("test/Project.toml has wrong UUID for $(spec.name)")
-    test_project["deps"]["Test"] == TEST_UUID ||
+    test_deps["Test"] == TEST_UUID ||
         error("test/Project.toml has wrong UUID for Test")
-    haskey(test_project, "sources")                    || error("Missing [sources] in test/Project.toml")
-    haskey(test_project["sources"], spec.name)         || error("[sources] missing entry for $(spec.name)")
-    test_project["sources"][spec.name]["path"] == ".." || error("[sources] path must be \"..\"")
+    verify_source_entry(test_project, "test/Project.toml", spec.name)
 
     # 7. docs/Project.toml: Documenter + parent package via [sources]
     docs_project = TOML.parsefile(joinpath(destination, "docs", "Project.toml"))
-    haskey(docs_project, "deps")                || error("docs/Project.toml missing [deps]")
-    haskey(docs_project["deps"], "Documenter")  || error("docs/Project.toml missing Documenter")
-    haskey(docs_project["deps"], spec.name)     || error("docs/Project.toml missing $(spec.name)")
-    docs_project["deps"]["Documenter"] == DOCUMENTER_UUID ||
+    docs_deps = verify_deps_table(docs_project, "docs/Project.toml")
+    haskey(docs_deps, "Documenter") ||
+        error("docs/Project.toml missing Documenter")
+    haskey(docs_deps, spec.name) ||
+        error("docs/Project.toml missing $(spec.name)")
+    docs_deps["Documenter"] == DOCUMENTER_UUID ||
         error("docs/Project.toml has wrong UUID for Documenter")
-    docs_project["deps"][spec.name] == string(spec.uuid) ||
+    docs_deps[spec.name] == string(spec.uuid) ||
         error("docs/Project.toml has wrong UUID for $(spec.name)")
-    haskey(docs_project, "sources")             || error("docs/Project.toml missing [sources]")
-    haskey(docs_project["sources"], spec.name)  || error("docs/Project.toml [sources] missing $(spec.name)")
-    docs_project["sources"][spec.name]["path"] == ".." ||
-        error("docs/Project.toml [sources] path must be \"..\"")
+    verify_source_entry(docs_project, "docs/Project.toml", spec.name)
 
     # 8. benchmarks/Project.toml: BenchmarkTools + parent package via [sources]
     bench_project = TOML.parsefile(joinpath(destination, "benchmarks", "Project.toml"))
-    haskey(bench_project, "deps")                     || error("benchmarks/Project.toml missing [deps]")
-    haskey(bench_project["deps"], "BenchmarkTools")   || error("benchmarks/Project.toml missing BenchmarkTools")
-    haskey(bench_project["deps"], spec.name)          || error("benchmarks/Project.toml missing $(spec.name)")
-    bench_project["deps"]["BenchmarkTools"] == BENCHMARKTOOLS_UUID ||
+    bench_deps = verify_deps_table(bench_project, "benchmarks/Project.toml")
+    haskey(bench_deps, "BenchmarkTools") ||
+        error("benchmarks/Project.toml missing BenchmarkTools")
+    haskey(bench_deps, spec.name) ||
+        error("benchmarks/Project.toml missing $(spec.name)")
+    bench_deps["BenchmarkTools"] == BENCHMARKTOOLS_UUID ||
         error("benchmarks/Project.toml has wrong UUID for BenchmarkTools")
-    bench_project["deps"][spec.name] == string(spec.uuid) ||
+    bench_deps[spec.name] == string(spec.uuid) ||
         error("benchmarks/Project.toml has wrong UUID for $(spec.name)")
-    haskey(bench_project, "sources")                  || error("benchmarks/Project.toml missing [sources]")
-    haskey(bench_project["sources"], spec.name)       || error("benchmarks/Project.toml [sources] missing $(spec.name)")
-    bench_project["sources"][spec.name]["path"] == ".." ||
-        error("benchmarks/Project.toml [sources] path must be \"..\"")
+    verify_source_entry(bench_project, "benchmarks/Project.toml", spec.name)
 
     # 9. CLI executable bit
     cli = joinpath(destination, "bin", lowercase(spec.name))

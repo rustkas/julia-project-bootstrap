@@ -2,7 +2,7 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.4.2** — see [Release notes](#release-notes) for details.
+**Latest release: v0.4.3** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -278,7 +278,7 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (121 tests) covers:
+The default test suite (125 tests) covers:
 
 - Name and destination validation.
 - `ProjectSpec` construction.
@@ -299,6 +299,12 @@ The default test suite (121 tests) covers:
   string instead of array, and mixed-type array (`["test", 123]`) — and
   confirms `verify_project` fails each time with a clear message, then
   restores the file and confirms it passes again.
+- `verify_project: dependency structure`: corrupts `[deps]` and
+  `[sources]` in `test/Project.toml` in three ways — string instead of
+  table for `[deps]`, string instead of table for a `[sources]` entry,
+  and an empty `[sources]` entry missing `path` — and confirms
+  `verify_project` fails each time with a clear message, then restores
+  the file and confirms it passes.
 - `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated project
   to confirm the standard-library UUID is valid.
 
@@ -306,10 +312,10 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **121** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **123** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **123** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **125** | +4                                                                   |
+| default                                     | **125** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **127** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **127** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **129** | +4                                                                   |
 
 ```bash
 # Documentation build
@@ -338,6 +344,7 @@ JuliaProjectBootstrap/
 │   ├── ArgsParser.jl
 │   ├── ProjectSpec.jl
 │   ├── ProjectTemplates.jl
+│   ├── DependencyVerify.jl       # nested [deps] / [sources] validators
 │   └── ProjectGenerator.jl
 ├── test/
 │   ├── Project.toml
@@ -354,7 +361,7 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.4.2 "Release workflow fixes" --test
+julia release.jl 0.4.3 "verify_project hardening" --test
 ```
 
 The script:
@@ -409,6 +416,7 @@ The script does **not** create git commits or tags — those remain manual.
 
 | Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.4.3** | `verify_project` validates nested `[deps]` and `[sources]` structure in each sub-environment (`test`, `docs`, `benchmarks`) via two new helpers in `src/DependencyVerify.jl`. Corrupted or hand-edited TOML — a `[deps]` string, a `[sources]` entry as a string, or a `[sources]` entry missing `path` — now produces a clear `ErrorException` instead of `KeyError` / `MethodError`                                                                                                                                                                                                                                             |
 | **0.4.2** | `release.jl` skips rollback when backup creation itself fails (existing `Manifest.toml` no longer deleted); preserves backup directory on rollback failure; `git rev-parse` failures are classified — only the recognized `not a git repository` message is treated as `:not_git`, all other errors raise; `bump_source` requires exactly one `const VERSION` declaration; duplicate CLI flags rejected; `ArgsParser` rejects duplicate options; `verify_project` validates `[workspace]` table structure and `projects` array type (accepts `Vector{Any}` with string elements, rejects string, mixed-type array, and non-table) |
 | **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide                                                                                                                                                                                                                                                                                                                                                            |
 | **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -460,10 +468,13 @@ are absent from root `[deps]`. Since v0.4.2 it also verifies that
 array of strings (`Vector{Any}` with string elements is accepted;
 strings, mixed-type arrays, and non-table `[workspace]` are rejected
 with a clear `ErrorException` rather than a raw `KeyError` or
-`MethodError`). If you edited a generated project and broke one of
-these invariants, the error message names the exact file and condition.
-Re-run `create_project` in a fresh directory if the project is not yet
-under version control.
+`MethodError`). Since v0.4.3 it validates nested `[deps]` and `[sources]`
+in each sub-environment through `src/DependencyVerify.jl`: `[deps]` must
+be a table, `[sources]` must be a table, each `[sources].<Name>` must be
+a table, and `<Name>.path` must exist and equal `".."`. If you edited a
+generated project and broke one of these invariants, the error message
+names the exact file and condition. Re-run `create_project` in a fresh
+directory if the project is not yet under version control.
 
 ### Rollback of a failed `release.jl --test`
 
@@ -514,6 +525,7 @@ suites add real `makedocs` / `@benchmark` runs on top of that.
 | **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                           |
 | **0.4.1** ✅ | Release workflow hardening; license; troubleshooting                                |
 | **0.4.2** ✅ | Release workflow fixes; duplicate-option rejection; strict `[workspace]` validation |
+| **0.4.3** ✅ | `verify_project` hardening: nested `[deps]` / `[sources]` structure validation      |
 | 0.5.0        | Development-ready projects: safe Git init (AutoGit); GitHub Actions CI              |
 | 0.6.0        | Application support: separate `app/` package, Julia Apps (`[apps]`, `@main`)        |
 | 0.7.0        | Project profiles (`--type package`, `--type cli`, `--type scientific`)              |
