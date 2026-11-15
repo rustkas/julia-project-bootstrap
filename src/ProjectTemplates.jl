@@ -181,6 +181,42 @@ function benchmarks_run_template(spec::ProjectSpec)
     """
 end
 
+# ---------- .github/workflows/ci.yml ----------
+# Generates a minimal GitHub Actions workflow: runs `Pkg.test()` on
+# Julia 1.13 (the minimum supported version) and on the latest stable
+# release, on every push to `main`/`master` and on every pull request.
+#
+# `spec` is accepted for API consistency with the other template
+# functions and reserved for future per-project customization (branch
+# names, additional OS matrix dimensions, extra jobs). The generated
+# file is currently identical for every project.
+function ci_workflow_template(spec::ProjectSpec)
+    return """
+    name: CI
+
+    on:
+      push:
+        branches: [main, master]
+      pull_request:
+
+    jobs:
+      test:
+        runs-on: ubuntu-latest
+        strategy:
+          fail-fast: false
+          matrix:
+            julia-version: ['1.13', '1']
+        steps:
+          - uses: actions/checkout@v4
+          - uses: julia-actions/setup-julia@v2
+            with:
+              version: \${{ matrix.julia-version }}
+          - uses: julia-actions/cache@v1
+          - uses: julia-actions/julia-buildpkg@v1
+          - uses: julia-actions/julia-runtest@v1
+    """
+end
+
 # ---------- src/ ----------
 function source_template(spec::ProjectSpec)
     return """

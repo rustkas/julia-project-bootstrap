@@ -2,11 +2,7 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.4.3** — see [Release notes](#release-notes) for details.
-
-> **Pre-release in progress:** AutoGit (`0.5.0-a`) is implemented on
-> `master`; GitHub Actions CI (`0.5.0-b`) is pending. The `v0.5.0` tag
-> will be created once both ship.
+**Latest release: v0.5.0** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -83,6 +79,9 @@ The generated project has the following layout:
 ```
 ThermoCalc/
 ├── .git/                  # AutoGit (unless --no-git)
+├── .github/
+│   └── workflows/
+│       └── ci.yml         # GitHub Actions CI
 ├── Project.toml
 ├── README.md
 ├── .gitignore
@@ -210,6 +209,11 @@ The generated project follows the modern Julia 1.13+ model:
   `--no-git`. If `git` is not on `PATH`, AutoGit is skipped with a
   warning and the project is created without a `.git/`; the rest of the
   generated project is unaffected.
+- **`.github/workflows/ci.yml`** is generated with a Julia version matrix
+  (`'1.13'` and `'1'`) using `julia-actions/setup-julia@v2`,
+  `julia-actions/cache@v1`, `julia-actions/julia-buildpkg@v1`, and
+  `julia-actions/julia-runtest@v1`. The workflow runs on `push` to
+  `main`/`master` and on every `pull_request`.
 - **`bin/<name>`** is an ordinary Julia script that activates the local
   project. The native Julia Apps mechanism (`[apps]` and `Pkg.Apps`) is
   used by the generator's own CLI, but is not yet emitted into generated
@@ -299,7 +303,7 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (155 tests) covers:
+The default test suite (159 tests) covers:
 
 - Name and destination validation.
 - `ProjectSpec` construction, including the default `initialize_git=true`
@@ -314,9 +318,11 @@ The default test suite (155 tests) covers:
   package version.
 - Integration: create a temporary project, load it in a separate Julia
   process, execute the generated CLI, verify the workspace configuration,
-  and check the `docs` and `benchmarks` sub-environments in one
-  consolidated `sub-environments` test (single `Pkg.instantiate`, then
-  environment switching).
+  confirm that `.github/workflows/ci.yml` exists with
+  `julia-actions/setup-julia` and `'1.13'` in its matrix, and check the
+  `docs` and `benchmarks` sub-environments in one consolidated
+  `sub-environments` test (single `Pkg.instantiate`, then environment
+  switching).
 - `verify_project: workspace structure`: corrupts `[workspace]` in a
   generated `Project.toml` in three ways — missing `projects` key,
   string instead of array, and mixed-type array (`["test", 123]`) — and
@@ -351,14 +357,14 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **155** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **157** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **157** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **159** | +4                                                                   |
+| default                                     | **159** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **161** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **161** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **163** | +4                                                                   |
 
 > The counts assume `git` is on `PATH`. Without `git`, `Git init policy`
 > (six checks) and `CLI --no-git end-to-end` (three checks) are skipped,
-> giving **146 / 148 / 148 / 150**.
+> giving **150 / 152 / 152 / 154**.
 
 ```bash
 # Documentation build
@@ -386,7 +392,7 @@ JuliaProjectBootstrap/
 │   ├── Validation.jl
 │   ├── ArgsParser.jl
 │   ├── ProjectSpec.jl
-│   ├── ProjectTemplates.jl
+│   ├── ProjectTemplates.jl       # includes .github/workflows/ci.yml template
 │   ├── DependencyVerify.jl       # nested [deps] / [sources] validators
 │   └── ProjectGenerator.jl       # create_project, verify_project, AutoGit
 ├── test/
@@ -461,16 +467,16 @@ The script does **not** create git commits or tags — those remain manual.
 
 ## Release notes
 
-| Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **0.5.0** | AutoGit — safe `git init` in generated projects with worktree detection (`is_inside_git_worktree`) and `--no-git` opt-out; `ProjectSpec` gains `initialize_git::Bool = true` (**breaking:** the 4-argument positional constructor `ProjectSpec(name, dest, version, uuid)` now raises `MethodError` — append `true` as the fifth positional argument or use the keyword form, which is unchanged); `parse_new_args` accepts `--no-git` (duplicates rejected like any other option); `preview_project` reports the actual git outcome in `--dry-run` (four cases: initialize, `--no-git`, git not on PATH, inside existing worktree); GitHub Actions CI in generated projects lands in `0.5.0-b` |
-| **0.4.3** | `verify_project` validates nested `[deps]` and `[sources]` structure in each sub-environment (`test`, `docs`, `benchmarks`) via two new helpers in `src/DependencyVerify.jl`. Corrupted or hand-edited TOML — a `[deps]` string, a `[sources]` entry as a string, or a `[sources]` entry missing `path` — now produces a clear `ErrorException` instead of `KeyError` / `MethodError`                                                                                                                                                                                                                                                                                                           |
-| **0.4.2** | `release.jl` skips rollback when backup creation itself fails (existing `Manifest.toml` no longer deleted); preserves backup directory on rollback failure; `git rev-parse` failures are classified — only the recognized `not a git repository` message is treated as `:not_git`, all other errors raise; `bump_source` requires exactly one `const VERSION` declaration; duplicate CLI flags rejected; `ArgsParser` rejects duplicate options; `verify_project` validates `[workspace]` table structure and `projects` array type (accepts `Vector{Any}` with string elements, rejects string, mixed-type array, and non-table)                                                               |
-| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.5.0** | AutoGit — safe `git init` in generated projects with worktree detection (`is_inside_git_worktree`) and `--no-git` opt-out; `ProjectSpec` gains `initialize_git::Bool = true` (**breaking:** the 4-argument positional constructor `ProjectSpec(name, dest, version, uuid)` now raises `MethodError` — append `true` as the fifth positional argument or use the keyword form, which is unchanged); `parse_new_args` accepts `--no-git` (duplicates rejected like any other option); `preview_project` reports the actual git outcome in `--dry-run` (four cases: initialize, `--no-git`, git not on PATH, inside existing worktree); GitHub Actions CI in generated projects (`.github/workflows/ci.yml`, matrix over Julia `1.13` and latest) |
+| **0.4.3** | `verify_project` validates nested `[deps]` and `[sources]` structure in each sub-environment (`test`, `docs`, `benchmarks`) via two new helpers in `src/DependencyVerify.jl`. Corrupted or hand-edited TOML — a `[deps]` string, a `[sources]` entry as a string, or a `[sources]` entry missing `path` — now produces a clear `ErrorException` instead of `KeyError` / `MethodError`                                                                                                                                                                                                                                                                                                                                                          |
+| **0.4.2** | `release.jl` skips rollback when backup creation itself fails (existing `Manifest.toml` no longer deleted); preserves backup directory on rollback failure; `git rev-parse` failures are classified — only the recognized `not a git repository` message is treated as `:not_git`, all other errors raise; `bump_source` requires exactly one `const VERSION` declaration; duplicate CLI flags rejected; `ArgsParser` rejects duplicate options; `verify_project` validates `[workspace]` table structure and `projects` array type (accepts `Vector{Any}` with string elements, rejects string, mixed-type array, and non-table)                                                                                                              |
+| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ## Troubleshooting
 
@@ -594,7 +600,7 @@ suites add real `makedocs` / `@benchmark` runs on top of that.
 | **0.4.2** ✅   | Release workflow fixes; duplicate-option rejection; strict `[workspace]` validation              |
 | **0.4.3** ✅   | `verify_project` hardening: nested `[deps]` / `[sources]` structure validation                   |
 | **0.5.0-a** ✅ | AutoGit (safe `git init` with worktree detection; `--no-git` opt-out)                            |
-| **0.5.0-b**    | GitHub Actions CI in generated projects (`.github/workflows/ci.yml`, Julia 1.13 + latest matrix) |
+| **0.5.0-b** ✅ | GitHub Actions CI in generated projects (`.github/workflows/ci.yml`, Julia 1.13 + latest matrix) |
 | 0.6.0          | Application support: separate `app/` package, Julia Apps (`[apps]`, `@main`)                     |
 | 0.7.0          | Project profiles (`--type package`, `--type cli`, `--type scientific`)                           |
 | 1.0.0          | Full scientific and engineering project generator                                                |

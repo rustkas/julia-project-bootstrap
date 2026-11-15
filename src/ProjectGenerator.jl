@@ -43,9 +43,10 @@ function create_project(spec::ProjectSpec)
         docs_dir  = joinpath(destination, "docs")
         docs_src  = joinpath(docs_dir, "src")
         bench_dir = joinpath(destination, "benchmarks")
+        gh_dir    = joinpath(destination, ".github", "workflows")
 
         mkpath(src_dir); mkpath(test_dir); mkpath(bin_dir)
-        mkpath(docs_src); mkpath(bench_dir)
+        mkpath(docs_src); mkpath(bench_dir); mkpath(gh_dir)
 
         write(joinpath(destination, "Project.toml"), project_toml(spec))
         write(joinpath(destination, "README.md"),    readme_template(spec))
@@ -63,6 +64,8 @@ function create_project(spec::ProjectSpec)
 
         write(joinpath(bench_dir, "Project.toml"),      benchmarks_project_toml(spec))
         write(joinpath(bench_dir, "runbenchmarks.jl"),  benchmarks_run_template(spec))
+
+        write(joinpath(gh_dir, "ci.yml"), ci_workflow_template(spec))
 
         cli_path = joinpath(bin_dir, lowercase(spec.name))
         write(cli_path, bin_template(spec))
@@ -111,6 +114,7 @@ function verify_project(spec::ProjectSpec)
         "docs/src/api.md",
         "benchmarks/Project.toml",
         "benchmarks/runbenchmarks.jl",
+        ".github/workflows/ci.yml",
     ]
     for f in required
         isfile(joinpath(destination, f)) || error("Missing expected file: $f")

@@ -111,6 +111,7 @@ using JuliaProjectBootstrap: parse_new_args
             @test isdir(joinpath(path, "bin"))
             @test isdir(joinpath(path, "docs"))
             @test isdir(joinpath(path, "benchmarks"))
+            @test isdir(joinpath(path, ".github", "workflows"))
 
             @test isfile(joinpath(path, "Project.toml"))
             @test isfile(joinpath(path, "README.md"))
@@ -125,8 +126,14 @@ using JuliaProjectBootstrap: parse_new_args
             @test isfile(joinpath(path, "docs", "src", "api.md"))
             @test isfile(joinpath(path, "benchmarks", "Project.toml"))
             @test isfile(joinpath(path, "benchmarks", "runbenchmarks.jl"))
+            @test isfile(joinpath(path, ".github", "workflows", "ci.yml"))
 
             @test (filemode(joinpath(path, "bin", "thermocalc")) & 0o111) != 0
+
+            # GitHub Actions workflow (0.5.0-b)
+            ci = read(joinpath(path, ".github", "workflows", "ci.yml"), String)
+            @test occursin("julia-actions/setup-julia", ci)
+            @test occursin("'1.13'", ci)
 
             project = TOML.parsefile(joinpath(path, "Project.toml"))
             @test project["name"] == "ThermoCalc"
