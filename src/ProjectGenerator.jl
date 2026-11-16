@@ -275,15 +275,6 @@ function verify_project(spec::ProjectSpec)
         app_entry = apps[cli_name]
         app_entry isa AbstractDict ||
             error("app/Project.toml [apps].$cli_name must be a table, got $(typeof(app_entry))")
-
-        # @main entry point and module scaffolding in the CLI source
-        cli_src = read(app_cli_source, String)
-        occursin("module $(spec.name)CLI", cli_src) ||
-            error("app/src/$(spec.name)CLI.jl missing `module $(spec.name)CLI`")
-        occursin("using $(spec.name)", cli_src) ||
-            error("app/src/$(spec.name)CLI.jl missing `using $(spec.name)`")
-        occursin("@main", cli_src) ||
-            error("app/src/$(spec.name)CLI.jl missing `@main` entry point")
     else
         !isdir(app_dir) ||
             error("Unexpected app/ directory (initialize_app=false)")

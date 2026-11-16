@@ -2,13 +2,15 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.5.0** — see [Release notes](#release-notes) for details.
+**Latest release: v0.6.0** — see [Release notes](#release-notes) for details.
 
-`JuliaProjectBootstrap.jl` creates Julia packages that follow the modern
+`JuliaProjectBootstrap.jl` creates Julia projects that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
-documentation, and benchmarks environments, and a working CLI. It does
-not reimplement Pkg — it orchestrates the official `Pkg` API to produce
-a valid, reproducible project layout.
+documentation, benchmarks, and (optionally) application environments, and
+a working CLI. The generated library and the generated CLI are **separate
+packages**: the library lives in `src/`, the application lives in `app/`.
+The generator does not reimplement Pkg — it orchestrates the official
+`Pkg` API to produce a valid, reproducible project layout.
 
 ## Requirements
 
@@ -21,9 +23,17 @@ a valid, reproducible project layout.
 The generator itself has **no third-party dependencies** — only Julia
 standard libraries (`Pkg`, `TOML`, `UUIDs`). Generated projects declare
 their own dependencies per environment: `Test` for `test/`,
-`Documenter.jl` for `docs/`, and `BenchmarkTools.jl` for `benchmarks/`.
-No manual installation of these packages is required: `Pkg` resolves
-and installs the dependencies of each environment on demand.
+`Documenter.jl` for `docs/`, `BenchmarkTools.jl` for `benchmarks/`. No
+manual installation is required: `Pkg` resolves and installs the
+dependencies of each environment on demand.
+
+> **Workspace instantiation is required before running the CLI.** The
+> generated `bin/<name>` activates the `app/` subproject, and `using
+<Name>` inside the CLI is resolved through `[sources].path = ".."` —
+> that requires the root `Manifest.toml`. Run
+> `julia --project=. -e 'using Pkg; Pkg.instantiate()'` once at the
+> project root before `./bin/<name>` or `julia --project=app -m
+<Name>CLI`.
 
 ## Installation
 
@@ -42,9 +52,7 @@ export PATH="$HOME/.julia/bin:$PATH"
 ```
 
 Add this line to `~/.bashrc` (or your shell's equivalent) to make it
-permanent.
-
-Verify the installation:
+permanent. Verify the installation:
 
 ```bash
 julia-project-bootstrap --version
@@ -71,22 +79,23 @@ Julia project created successfully:
 /home/user/projects/ThermoCalc
 ```
 
-By default a `.git/` directory is also initialized (AutoGit, since 0.5.0).
-Use `--no-git` to skip that step.
+By default a `.git/` directory is initialized (AutoGit, since 0.5.0), and
+an `app/` subproject with a CLI is created (since 0.6.0). Use `--no-git`
+and/or `--no-app` to skip either step.
 
 The generated project has the following layout:
 
 ```
 ThermoCalc/
-├── .git/                  # AutoGit (unless --no-git)
+├── .git/                       # AutoGit (unless --no-git)
 ├── .github/
 │   └── workflows/
-│       └── ci.yml         # GitHub Actions CI
+│       └── ci.yml
 ├── Project.toml
 ├── README.md
 ├── .gitignore
 ├── src/
-│   └── ThermoCalc.jl
+│   └── ThermoCalc.jl           # library
 ├── test/
 │   ├── Project.toml
 │   └── runtests.jl
@@ -99,66 +108,130 @@ ThermoCalc/
 ├── benchmarks/
 │   ├── Project.toml
 │   └── runbenchmarks.jl
+├── app/                        # CLI application (unless --no-app)
+│   ├── Project.toml
+│   └── src/
+│       └── ThermoCalcCLI.jl    # @main entry point
 └── bin/
     └── thermocalc
 ```
 
-Instantiate dependencies (creates the root `Manifest.toml` for the whole
-workspace, including `test`, `docs`, and `benchmarks`):
+Instantiate the workspace once at the root. This resolves dependencies for
+**all** members (`test`, `docs`, `benchmarks`, `app`) and creates one root
+`Manifest.toml`:
 
 ```bash
 cd ThermoCalc
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 ```
 
-> **Design tradeoff: one Workspace, one `Manifest.toml`.** Because
-> `test`, `docs`, and `benchmarks` are members of the root Workspace,
-> a single `Pkg.instantiate()` at the workspace root resolves
-> dependencies for **all** of them. This installs `Documenter.jl` and
-> `BenchmarkTools.jl` even if you only work on the package itself.
-> The alternative — per-child `Manifest.toml` — would isolate the
-> install cost but break the single-version guarantee that Workspaces
-> provide. We chose the single Manifest; their artefacts remain
-> isolated per environment, and none of these packages becomes a
-> dependency of the root package.
+> **Design tradeoff: shared workspace, shared `Manifest.toml`.** Because
+> `test`, `docs`, `benchmarks`, and `app` are members of the root
+> `Workspace`, `Pkg` resolves their dependencies **together** from the
+> root project and writes a single root `Manifest.toml` covering all
+> members. The tradeoff is that instantiating the workspace from the
+> root also pulls in development dependencies such as `Documenter.jl`
+> and `BenchmarkTools.jl` even if you only work on the library.
+> Auxiliary packages never become dependencies of the root package —
+> their artefacts stay isolated per environment.
 
-Load the module:
+The root package is independently usable as a Julia library:
 
-```bash
-julia --project=. -e 'using ThermoCalc; ThermoCalc.greet()'
-# Hello from ThermoCalc!
+```julia
+using ThermoCalc
+
+ThermoCalc.greet()          # Hello from ThermoCalc!
+result = ThermoCalc.square(12)
+println(result)             # 144
 ```
 
-Run the CLI:
+The CLI application in `app/` is optional and does not change the
+library API.
+
+Run the CLI — **two direct invocations** after instantiation:
 
 ```bash
+# 1. Wrapper script (activates app/ automatically)
 ./bin/thermocalc
-# ThermoCalc started!
-# Hello from ThermoCalc!
+
+# 2. Native -m invocation against the app/ subproject
+julia --project=app -m ThermoCalcCLI
 ```
 
-Run tests:
+Both produce:
+
+```
+ThermoCalc started!
+Hello from ThermoCalc!
+```
+
+Run tests, build the documentation, and run benchmarks:
 
 ```bash
 julia --project=. -e 'using Pkg; Pkg.test()'
-```
-
-Build the documentation:
-
-```bash
 julia --project=. -e 'using Pkg; Pkg.activate("docs"); include("docs/make.jl")'
-# Open docs/build/index.html in a browser
-```
-
-Run benchmarks:
-
-```bash
 julia --project=. -e 'using Pkg; Pkg.activate("benchmarks"); include("benchmarks/runbenchmarks.jl")'
 ```
 
-The generated `benchmarks/runbenchmarks.jl` benchmarks
-`ThermoCalc.square(2)` via a named variable `x = 2` and `@benchmark
-ThermoCalc.square($x)`, then prints `BENCHMARK_COMPLETED` when finished.
+### Installing the generated CLI as a Julia App (experimental)
+
+The generated `app/Project.toml` contains an `[apps]` entry for the
+**experimental** Julia Apps mechanism in Julia 1.13. Installation is
+optional and separate from direct launch. It requires the `Pkg.Apps`
+API and is not yet validated on a clean Julia 1.13 install — treat it
+as a preview, not as the primary workflow:
+
+```bash
+cd app
+julia --project=. -e 'using Pkg; Pkg.Apps.develop(path=pwd())'
+cd ..
+
+export PATH="$HOME/.julia/bin:$PATH"
+thermocalc
+```
+
+Both `./bin/thermocalc` and `julia --project=app -m ThermoCalcCLI`
+remain the recommended ways to run the CLI; the Julia App installation
+is an additive convenience.
+
+## Generated project architecture
+
+The generated project separates **library** and **application** into
+distinct packages:
+
+```
+ThermoCalc/                  Root package + Workspace
+├── Project.toml
+├── src/ThermoCalc.jl        Library — reusable API
+├── test/                    Test environment
+├── docs/                    Documentation environment
+├── benchmarks/              Benchmarks environment
+├── app/                     CLI application (separate package)
+│   ├── Project.toml         [deps] [sources] [apps]
+│   └── src/ThermoCalcCLI.jl @main entry point
+└── bin/thermocalc           Launcher delegating to the CLI
+```
+
+| Part                            | Role                                                                              |
+| ------------------------------- | --------------------------------------------------------------------------------- |
+| `src/`                          | Library — pure Julia API; `using ThermoCalc` from other packages                  |
+| `app/`                          | Application — CLI entry point; depends on the library via `[sources].path = ".."` |
+| `bin/<name>`                    | Executable launcher — activates `app/` and calls `<Name>CLI.main`                 |
+| `test/`, `docs/`, `benchmarks/` | Auxiliary development environments, each with its own `Project.toml`              |
+
+Three distinct concepts are kept separate:
+
+- **Julia package** — the library at the root (`src/`).
+- **Julia application** — the CLI as a separate package in `app/`.
+- **Julia App** — the experimental `[apps]` + `Pkg.Apps` mechanism that
+  installs a package as an executable command. The generated
+  `app/Project.toml` declares `[apps]` so this mechanism _can_ be used,
+  but `bin/<name>` and `julia -m` remain the primary, non-experimental
+  ways to run the CLI.
+
+With `--no-app`, the `app/` directory is not created, `"app"` is not
+listed in `[workspace].projects`, and `bin/<name>` falls back to the
+0.5.0 behavior (activates the root project, uses the library directly).
 
 ## What the generator produces
 
@@ -166,61 +239,53 @@ The generated project follows the modern Julia 1.13+ model:
 
 - **Root `Project.toml`** declares name, UUID (generated automatically),
   version, `[compat] julia = "1.13"`, and a `[workspace]` section listing
-  `test`, `docs`, and `benchmarks`. `Test`, `Documenter`, and
-  `BenchmarkTools` are **never** added to root `[deps]` — this invariant
-  is enforced by `verify_project`.
+  `test`, `docs`, `benchmarks`, and — if `--no-app` is not passed — `app`.
+  `Test`, `Documenter`, and `BenchmarkTools` are **never** added to root
+  `[deps]` — this invariant is enforced by `verify_project`.
 - **`test/Project.toml`** registers the parent package through `[sources]`
   (`ThermoCalc = {path = ".."}`) and `Test` as dependencies.
 - **`docs/Project.toml`** registers `Documenter.jl` and the parent package
   through `[sources]`. Documentation is built via `docs/make.jl`, which
-  calls `makedocs` with an explicit `Documenter.HTML` format:
-
-  ```julia
-  makedocs(
-      sitename = "ThermoCalc.jl",
-      modules  = [ThermoCalc],
-      pages    = ["Home" => "index.md", "API" => "api.md"],
-      remotes  = nothing,
-      doctest  = true,
-      format   = Documenter.HTML(
-          edit_link = nothing,
-          repolink  = nothing,
-      ),
-  )
-  ```
-
-  `edit_link` and `repolink` set to `nothing` let the docs build succeed
-  in any project, including ones without a Git remote.
-
+  calls `makedocs` with an explicit `Documenter.HTML` format;
+  `edit_link` and `repolink` are `nothing` so the docs build succeeds in
+  any project, including ones without a Git remote.
 - **`benchmarks/Project.toml`** registers `BenchmarkTools.jl` and the
-  parent package through `[sources]`. Benchmarks run via
-  `benchmarks/runbenchmarks.jl`, which exercises `ThermoCalc.square(2)`
-  with `@benchmark`. `BenchmarkTools` is never a dependency of the
-  package itself — only of the isolated `benchmarks/` environment.
+  parent package through `[sources]`. `BenchmarkTools` is never a
+  dependency of the package itself.
+- **`app/Project.toml`** (since 0.6.0) declares `name = "<Name>CLI"`, a
+  deterministic UUID derived from the root package
+  (`uuid5(root_uuid, "<Name>CLI")`), the same `version` as the root
+  package, `[deps]` and `[sources]` for the parent package
+  (`<Name> = {path = ".."}`), and `[apps]` with a single entry
+  `<lowercase(name)> = {}` that registers the executable command.
+- **`app/src/<Name>CLI.jl`** (since 0.6.0) is a separate module
+  `<Name>CLI` that `using <Name>` and defines the `@main` entry point.
+  The library's `src/<Name>.jl` never contains `@main`, keeping the
+  library and the application cleanly separated.
 - **Legacy sections `[extras]` and `[targets]` are never generated.**
-- **A single root `Manifest.toml`** is resolved by `Pkg.instantiate()` for
-  the entire workspace. No per-child `Manifest.toml` is created.
+- **A shared root `Manifest.toml`** is used to resolve dependencies for
+  the Workspace members. Normal workspace instantiation is performed
+  from the root project.
 - **`.gitignore`** covers `docs/build/`, `docs/Manifest.toml`,
-  `benchmarks/Manifest.toml`, `test/Manifest.toml`, and common coverage
-  artefacts.
+  `benchmarks/Manifest.toml`, `test/Manifest.toml`, `app/Manifest.toml`,
+  and common coverage artefacts.
 - **`.git/`** is initialized by default (since 0.5.0). AutoGit skips
-  initialization if `parent` is already inside a git worktree —
-  preventing nested repositories — and is disabled entirely with
-  `--no-git`. If `git` is not on `PATH`, AutoGit is skipped with a
-  warning and the project is created without a `.git/`; the rest of the
-  generated project is unaffected.
+  initialization if `parent` is already inside a git worktree — and is
+  disabled entirely with `--no-git`. If `git` is not on `PATH`, AutoGit
+  is skipped with a warning.
 - **`.github/workflows/ci.yml`** is generated with a Julia version matrix
   (`'1.13'` and `'1'`) using `julia-actions/setup-julia@v2`,
   `julia-actions/cache@v1`, `julia-actions/julia-buildpkg@v1`, and
-  `julia-actions/julia-runtest@v1`. The workflow runs on `push` to
-  `main`/`master` and on every `pull_request`.
-- **`bin/<name>`** is an ordinary Julia script that activates the local
-  project. The native Julia Apps mechanism (`[apps]` and `Pkg.Apps`) is
-  used by the generator's own CLI, but is not yet emitted into generated
-  projects (planned for 0.6.0).
-- **The generated module exports `greet()` and `square(x)`** — a small
+  `julia-actions/julia-runtest@v1`. Runs on `push` to `main`/`master` and
+  on every `pull_request`.
+- **`bin/<name>`** is a wrapper script. With `initialize_app=true`
+  (default since 0.6.0) it activates `app/` and delegates to
+  `<Name>CLI.main(ARGS)`; with `initialize_app=false` it activates the
+  root project and calls the library directly (0.5.0 behavior). The
+  script is executable (`chmod 0o755`) in both modes.
+- **The generated module defines `greet()` and `square(x)`** — a small
   greeting for CLI demonstration and a trivial function to exercise the
-  benchmark and doctest infrastructure out of the box.
+  benchmark and doctest infrastructure.
 
 ## CLI reference
 
@@ -237,6 +302,7 @@ julia-project-bootstrap --help
 | `--version <SEMVER>` | Package version (default: `0.1.0`)                         |
 | `--dry-run`          | Show what would be created without touching the filesystem |
 | `--no-git`           | Skip `git init` in the generated project                   |
+| `--no-app`           | Skip `app/` subproject (CLI) in the generated project      |
 | `--version`          | Print the CLI version                                      |
 | `-h, --help`         | Show usage                                                 |
 
@@ -244,20 +310,28 @@ Options that take a value (`--path`, `--version`) reject flag-like
 arguments, so `--path --dry-run` is reported as an error rather than
 silently consuming `--dry-run` as the path. Duplicate options are also
 rejected (`--path a --path b` raises `ArgumentError`) as of 0.4.2; the
-same rule applies to `--no-git --no-git`.
+same rule applies to `--no-git --no-git` and `--no-app --no-app`.
 
 ### Examples
 
 ```bash
-# Default: create in the current directory, initialize git
+# Default: create in the current directory, initialize git + app/
 julia-project-bootstrap new ThermoCalc
 
-# Preview without creating anything (including the git mode)
+# Preview without creating anything (shows both git: and app: outcomes)
 julia-project-bootstrap new ThermoCalc --dry-run
 
 # Custom destination and version, no git init
 julia-project-bootstrap new ThermoCalc --path ~/projects --version 0.2.0 --no-git
+
+# Library + launcher only: no CLI application package, no git repo
+julia-project-bootstrap new ThermoCalc --no-app --no-git
 ```
+
+With `--no-app --no-git`, the generated project contains the library
+and its `bin/<name>` launcher, but no separate CLI application package
+and no Git repository. The launcher activates the root project and
+calls the library directly (0.5.0 behavior).
 
 ### Project name rules
 
@@ -273,25 +347,36 @@ The generator can also be used as a Julia library:
 ```julia
 using JuliaProjectBootstrap
 
-spec = ProjectSpec("ThermoCalc"; parent=pwd())
+spec = ProjectSpec("ThermoCalc";
+                   parent=pwd(),
+                   version=v"0.1.0",
+                   initialize_git=true,
+                   initialize_app=true)
 path = create_project(spec)
 ```
 
 Exported symbols:
 
-| Symbol                                                     | Purpose                                                    |
-| ---------------------------------------------------------- | ---------------------------------------------------------- |
-| `ProjectSpec(name; parent, version, uuid, initialize_git)` | Describe a project to create (0.5.0 adds `initialize_git`) |
-| `validate_name(name)`                                      | Return `true` or throw `ArgumentError`                     |
-| `validate_destination(path)`                               | Check that the destination can be created                  |
-| `create_project(spec)`                                     | Write the project to disk and return its path              |
-| `verify_project(spec)`                                     | Check an existing project for consistency                  |
-| `parse_new_args(args)`                                     | Parse `new` arguments; throws `ArgumentError` on bad input |
-| `version()`                                                | Return the library version                                 |
+| Symbol                                                                     | Purpose                                                    |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `ProjectSpec(name; parent, version, uuid, initialize_git, initialize_app)` | Describe a project to create                               |
+| `validate_name(name)`                                                      | Return `true` or throw `ArgumentError`                     |
+| `validate_destination(path)`                                               | Check that the destination can be created                  |
+| `create_project(spec)`                                                     | Write the project to disk and return its path              |
+| `verify_project(spec)`                                                     | Check an existing project for consistency                  |
+| `parse_new_args(args)`                                                     | Parse `new` arguments; throws `ArgumentError` on bad input |
+| `version()`                                                                | Return the library version                                 |
 
-`ProjectSpec(initialize_git=false)` (equivalent to CLI `--no-git`) makes
-`create_project` skip the AutoGit step; the resulting directory has no
-`.git/`, but everything else is identical.
+`ProjectSpec(initialize_app=false)` (equivalent to CLI `--no-app`) skips
+the `app/` subproject; the resulting directory has no `app/`, and
+`[workspace].projects` does not list `"app"`.
+
+> **Breaking change in 0.6.0:** `ProjectSpec` has a sixth positional
+> field `initialize_app::Bool`. The 5-argument positional constructor
+> `ProjectSpec(name, dest, version, uuid, init_git)` raises `MethodError`.
+> Use the keyword form `ProjectSpec(name; parent, version, uuid,
+initialize_git, initialize_app)` — it is unchanged in composition
+> relative to 0.5.0 and is the recommended API.
 
 ## Development
 
@@ -303,68 +388,60 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (159 tests) covers:
+The default test suite (206 tests) covers:
 
 - Name and destination validation.
-- `ProjectSpec` construction, including the default `initialize_git=true`
-  and the explicit `initialize_git=false`.
-- CLI argument parsing — including rejection of flag-like values for
+- `ProjectSpec` construction, including `initialize_git` and
+  `initialize_app` defaults and explicit overrides.
+- CLI argument parsing — rejection of flag-like values for
   `--path`/`--version`, rejection of duplicate options (including
-  `--no-git --no-git`), parsing of `--no-git` itself, and the combined
-  `--dry-run --no-git` case. All user-input errors raise
-  `ArgumentError`; the test suite asserts the exact exception type.
+  `--no-git --no-git` and `--no-app --no-app`), parsing of `--no-git`
+  and `--no-app`, and their combinations. All user-input errors raise
+  `ArgumentError`.
 - `CLI --version disambiguation`: the global `--version` prints the
   library version, while `new ... --version X` sets the generated
   package version.
-- Integration: create a temporary project, load it in a separate Julia
-  process, execute the generated CLI, verify the workspace configuration,
-  confirm that `.github/workflows/ci.yml` exists with
-  `julia-actions/setup-julia` and `'1.13'` in its matrix, and check the
-  `docs` and `benchmarks` sub-environments in one consolidated
-  `sub-environments` test (single `Pkg.instantiate`, then environment
-  switching).
-- `verify_project: workspace structure`: corrupts `[workspace]` in a
-  generated `Project.toml` in three ways — missing `projects` key,
-  string instead of array, and mixed-type array (`["test", 123]`) — and
-  confirms `verify_project` fails each time with a clear message, then
-  restores the file and confirms it passes again.
-- `verify_project: dependency structure`: corrupts `[deps]` and
-  `[sources]` in `test/Project.toml` in three ways — string instead of
-  table for `[deps]`, string instead of table for a `[sources]` entry,
-  and an empty `[sources]` entry missing `path` — and confirms
-  `verify_project` fails each time with a clear message, then restores
-  the file and confirms it passes.
-- `Git init policy`: verifies AutoGit creates `.git/` in a clean
-  directory, respects `initialize_git=false`, and skips `git init`
-  when the parent is already inside an existing worktree (no nested
-  `.git/`). Skipped if `git` is not on `PATH`.
-- `Git init policy: git not on PATH`: overrides `PATH` with an empty
-  directory, then verifies AutoGit emits `@warn "git not found in PATH"`,
-  skips `git init`, and still produces a complete project without
-  `.git/`.
-- `CLI --no-git end-to-end`: runs `julia-project-bootstrap new X --no-git`
-  as a subprocess and confirms `.git/` is not created — exercises the
-  full `parse_new_args → ProjectSpec → create_project` chain and guards
-  against a future rename of `opts.no_git`.
-- `CLI --dry-run output`: runs `--dry-run` and `--dry-run --no-git`
-  as subprocesses and verifies the preview names the project, shows a
-  `git:` line, lists `src/<Name>.jl` and lowercase `bin/<name>`, and
-  creates nothing on disk.
-- `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated project
-  to confirm the standard-library UUID is valid.
+- `Integration: create and verify`: creates a temporary project,
+  instantiates the workspace, verifies the file tree (including
+  `app/`), every `Project.toml`, the GitHub Actions workflow, and runs
+  the generated `bin/<name>`.
+- `verify_project: workspace structure` and `verify_project: app
+structure`: corrupt `[workspace]`, root `[deps]`, and
+  `app/Project.toml` (`name` mismatch, `[apps]` missing, `[apps]`
+  without the CLI key, `[apps][<cli>]` as a string, `[sources]` without
+  the parent entry) and confirm `verify_project` fails each time with a
+  clear message, then restores the file and confirms it passes.
+- `App: run end-to-end`: instantiates the generated workspace, then
+  runs `julia --project=app -m <Name>CLI` and asserts the output. This
+  is the **functional** check of the `@main` entry point.
+- `App: bin fallback`: same through `bin/<name>` when `app/` exists.
+- `App: bin fallback (no app)`: same through `bin/<name>` when
+  `initialize_app=false` — the launcher uses the library directly.
+- `App: --no-app`: asserts no `app/` directory and no `"app"` in
+  `[workspace].projects`.
+- `CLI --no-app end-to-end`: runs `new X --no-app --no-git` and verifies
+  the flag reaches `create_project`.
+- `CLI --dry-run output`: verifies `git:` and `app:` lines and that
+  nothing is created on disk.
+- `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated
+  project to confirm the standard-library UUID is valid.
+
+> **Test counts.** The numbers below refer to individual `@test`
+> results reported by Julia's `Test` framework, not to the number of
+> `@testset` blocks.
 
 Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **159** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **161** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **161** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **163** | +4                                                                   |
+| default                                     | **206** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **208** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **208** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **210** | +4                                                                   |
 
 > The counts assume `git` is on `PATH`. Without `git`, `Git init policy`
 > (six checks) and `CLI --no-git end-to-end` (three checks) are skipped,
-> giving **150 / 152 / 152 / 154**.
+> giving **197 / 199 / 199 / 201**.
 
 ```bash
 # Documentation build
@@ -392,7 +469,7 @@ JuliaProjectBootstrap/
 │   ├── Validation.jl
 │   ├── ArgsParser.jl
 │   ├── ProjectSpec.jl
-│   ├── ProjectTemplates.jl       # includes .github/workflows/ci.yml template
+│   ├── ProjectTemplates.jl       # file templates, incl. app/ and .github/workflows/ci.yml
 │   ├── DependencyVerify.jl       # nested [deps] / [sources] validators
 │   └── ProjectGenerator.jl       # create_project, verify_project, AutoGit
 ├── test/
@@ -410,30 +487,23 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.5.0 "Development-ready projects" --test
+julia release.jl 0.6.0 "Application support" --test
 ```
 
 The script:
 
 - rejects duplicate flags (`--test --test`, `--allow-dirty --allow-dirty`)
-  with `ArgumentError`-style usage errors, matching the CLI parser in
-  `src/ArgsParser.jl`;
-- requires that the working tree is clean (`--allow-dirty` bypasses this,
+  with `ArgumentError`-style usage errors;
+- requires that the working tree is clean (`--allow-dirty` bypasses this
   with a warning listing the dirty files);
 - requires that the new version is strictly greater than the current one;
-- requires that the tag `vX.Y.Z` does not already exist — the script
-  aborts otherwise;
+- requires that the tag `vX.Y.Z` does not already exist;
 - requires exactly one `const VERSION = v"..."` declaration in
-  `src/JuliaProjectBootstrap.jl` before touching any file (guards
-  against a damaged source file that would otherwise have both
-  declarations rewritten);
+  `src/JuliaProjectBootstrap.jl` before touching any file;
 - verifies that all files in `src/` are present and that
-  `src/JuliaProjectBootstrap.jl` includes `DependencyVerify.jl` — fail
-  early with a clear message instead of a raw `SystemError` from
-  `Pkg.test()`;
-- updates `Project.toml` (root and CLI), `const VERSION` in
-  `src/JuliaProjectBootstrap.jl`, and runs `Pkg.resolve()` for all three
-  environments;
+  `src/JuliaProjectBootstrap.jl` includes `DependencyVerify.jl`;
+- updates `Project.toml` (root and CLI), `const VERSION`, and runs
+  `Pkg.resolve()` for all three environments;
 - optionally runs the test suite (`--test`).
 
 Git detection (since 0.4.2) distinguishes three states:
@@ -446,164 +516,134 @@ Git detection (since 0.4.2) distinguishes three states:
 
 Only the recognized `not a git repository` message from `git rev-parse`
 is classified as `:not_git`. Any other non-zero exit from `git rev-parse`
-(e.g. corrupted `.git/`, permission errors) raises an exception with the
-captured `stderr`, as does any `git status` failure inside a worktree.
-Neither is ever silently treated as "clean" or "not a worktree".
+raises an exception with the captured `stderr`, as does any `git status`
+failure inside a worktree.
 
-The bump is **transactional**: a snapshot of the affected files (including
-`Manifest.toml` and per-environment manifests if they exist) is taken
+The bump is **transactional**: a snapshot of the affected files is taken
 before any write. If backup creation itself fails part-way, the original
-files are untouched and no rollback is attempted (since 0.4.2). If
-`Pkg.resolve()` or the optional test run fails **after** a complete
-backup, all files are restored to the pre-bump state. If the restore
-itself fails (unlikely), the original error and the rollback error are
-reported and **the backup directory is preserved for manual recovery**
-(not deleted). User-input errors (missing version, bad semver, dirty
-tree, existing tag, duplicate flag) print the message and usage without
-a stack trace; internal invariant failures still raise exceptions with
-full context.
+files are untouched and no rollback is attempted. If `Pkg.resolve()` or
+the optional test run fails **after** a complete backup, all files are
+restored to the pre-bump state. If the restore itself fails, both errors
+are reported and the backup directory is preserved for manual recovery.
 
 The script does **not** create git commits or tags — those remain manual.
 
 ## Release notes
 
-| Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **0.5.0** | AutoGit — safe `git init` in generated projects with worktree detection (`is_inside_git_worktree`) and `--no-git` opt-out; `ProjectSpec` gains `initialize_git::Bool = true` (**breaking:** the 4-argument positional constructor `ProjectSpec(name, dest, version, uuid)` now raises `MethodError` — append `true` as the fifth positional argument or use the keyword form, which is unchanged); `parse_new_args` accepts `--no-git` (duplicates rejected like any other option); `preview_project` reports the actual git outcome in `--dry-run` (four cases: initialize, `--no-git`, git not on PATH, inside existing worktree); GitHub Actions CI in generated projects (`.github/workflows/ci.yml`, matrix over Julia `1.13` and latest) |
-| **0.4.3** | `verify_project` validates nested `[deps]` and `[sources]` structure in each sub-environment (`test`, `docs`, `benchmarks`) via two new helpers in `src/DependencyVerify.jl`. Corrupted or hand-edited TOML — a `[deps]` string, a `[sources]` entry as a string, or a `[sources]` entry missing `path` — now produces a clear `ErrorException` instead of `KeyError` / `MethodError`                                                                                                                                                                                                                                                                                                                                                          |
-| **0.4.2** | `release.jl` skips rollback when backup creation itself fails (existing `Manifest.toml` no longer deleted); preserves backup directory on rollback failure; `git rev-parse` failures are classified — only the recognized `not a git repository` message is treated as `:not_git`, all other errors raise; `bump_source` requires exactly one `const VERSION` declaration; duplicate CLI flags rejected; `ArgsParser` rejects duplicate options; `verify_project` validates `[workspace]` table structure and `projects` array type (accepts `Vector{Any}` with string elements, rejects string, mixed-type array, and non-table)                                                                                                              |
-| **0.4.1** | Release workflow hardening (`git worktree` detection, transactional bump with cleanup, usage errors without stack traces); `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| **0.1.0** | Package + Workspace + Tests + CLI                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.6.0** | Application support: separate `app/` subproject (`app/Project.toml` with `name`/`uuid`/`version`, `[deps]`/`[sources]`/`[apps]`, and `app/src/<Name>CLI.jl` with `@main`). `ProjectSpec` gains `initialize_app::Bool = true` (**breaking:** the 5-argument positional constructor is gone; use the keyword form or append `true` as the sixth argument). CLI `--no-app` opts out. `bin/<name>` delegates to `<Name>CLI.main` when `app/` is present, falls back to 0.5.0 behavior otherwise. `verify_project` structurally validates `app/Project.toml` and checks that the CLI source file exists; the `@main` entry point is exercised by the end-to-end test. `.gitignore` now covers `app/Manifest.toml`. `create_project` no longer loses the original error when cleanup fails. |
+| **0.5.0** | AutoGit — safe `git init` in generated projects with worktree detection (`is_inside_git_worktree`) and `--no-git` opt-out; `ProjectSpec` gains `initialize_git::Bool = true` (**breaking:** the 4-argument positional constructor is gone); `parse_new_args` accepts `--no-git`; `preview_project` reports the actual git outcome in `--dry-run`; GitHub Actions CI in generated projects.                                                                                                                                                                                                                                                                                                                                                                                            |
+| **0.4.3** | `verify_project` validates nested `[deps]` and `[sources]` in each sub-environment via two helpers in `src/DependencyVerify.jl`. Corrupted TOML now produces a clear `ErrorException` instead of `KeyError` / `MethodError`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **0.4.2** | `release.jl` skips rollback when backup creation fails; preserves backup on rollback failure; `git rev-parse` failures are classified; `bump_source` requires exactly one `const VERSION`; duplicate CLI flags rejected; `ArgsParser` rejects duplicates; `verify_project` validates `[workspace]` structure.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **0.4.1** | Release workflow hardening; `verify_project` enforces root-dep isolation; exact-exception tests; consolidated sub-environment tests; MIT license; troubleshooting guide.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| **0.4.0** | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl) as a Workspace member.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| **0.3.0** | Documentation environment (`docs/`, Documenter.jl) as a Workspace member.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **0.2.0** | CLI options `--path`, `--version`, `--dry-run`; strict `verify_project`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| **0.1.0** | Package + Workspace + Tests + CLI.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## Troubleshooting
 
-### `Package Pkg not found` when running a generated CLI inside `Pkg.test()`
+### `Package <Name> not found` when running the generated CLI
 
-`Pkg.test()` isolates the test environment by overriding `JULIA_LOAD_PATH`
-without `@stdlib`. A subprocess started from within a test inherits this
-restriction and cannot find `Pkg`. If you write your own tests that spawn
-a Julia subprocess, unset the variable first:
+The generated `bin/<name>` activates the `app/` subproject, and `using
+<Name>` inside the CLI is resolved through `[sources].path = ".."`. That
+requires the root `Manifest.toml`. If you see:
 
-```julia
-withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
-    read(`$(Base.julia_cmd()) --startup-file=no --project=... -e ...`, String)
-end
+```
+ERROR: Package <Name> not found in current path.
 ```
 
-The generated `bin/<name>` script itself is correct; the issue only
-appears when it runs from inside a `Pkg.test` subprocess.
-
-### `julia-project-bootstrap: command not found` after `Pkg.Apps.develop`
-
-`Pkg.Apps.develop` places the shim in `~/.julia/bin`, which is not on
-`PATH` by default. Either add it permanently:
+run `Pkg.instantiate()` once at the project root:
 
 ```bash
-echo 'export PATH="$HOME/.julia/bin:$PATH"' >> ~/.bashrc
-source ~/.bashrc
+cd <Name>
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
+./bin/<name>
 ```
 
-or run from source instead:
-
-```bash
-julia --project=JuliaProjectBootstrapCLI -m JuliaProjectBootstrapCLI --help
-```
+This applies equally to `julia --project=app -m <Name>CLI`.
 
 ### AutoGit created no `.git/` in the generated project
 
 Three cases are silent, by design:
 
-- `--no-git` was passed (or `ProjectSpec(initialize_git=false)` was used).
-  The project is created without `.git/` — this is the intended opt-out.
-- `git` is not on `PATH` in the calling shell. AutoGit emits a `@warn`
-  and skips; the rest of the generated project is unaffected.
+- `--no-git` was passed (or `ProjectSpec(initialize_git=false)`).
+- `git` is not on `PATH`. AutoGit emits `@warn` and skips; the rest of
+  the project is unaffected.
 - `parent` is already inside an existing git worktree (e.g. generating
-  `ThermoCalc/` inside an existing monorepo). AutoGit emits `@info`
-  and skips, so no nested `.git/` is created. To force a nested
-  repository anyway, run `git init` manually inside the generated
-  directory after `new` returns.
+  `ThermoCalc/` inside a monorepo). AutoGit emits `@info` and skips, so
+  no nested `.git/` is created.
+
+### No `app/` directory was created
+
+Two cases are silent:
+
+- `--no-app` was passed (or `ProjectSpec(initialize_app=false)`). The
+  project contains the library and its `bin/<name>` launcher; it does
+  **not** contain a separate CLI application package. `[workspace].projects`
+  does not list `"app"`.
+- `[workspace].projects` was edited to remove `"app"` after generation.
+  Re-run `create_project` in a fresh directory.
 
 ### `verify_project` fails after manual edits
 
-`verify_project` is strict by design — it checks file presence, UUID
-matches, `[workspace]` membership and structure, `[sources]` paths, the
-CLI executable bit, and (since v0.4.1) that `Test`/`Documenter`/`BenchmarkTools`
-are absent from root `[deps]`. Since v0.4.2 it also verifies that
-`[workspace]` is a table, that `projects` exists, and that it is an
-array of strings (`Vector{Any}` with string elements is accepted;
-strings, mixed-type arrays, and non-table `[workspace]` are rejected
-with a clear `ErrorException` rather than a raw `KeyError` or
-`MethodError`). Since v0.4.3 it validates nested `[deps]` and `[sources]`
-in each sub-environment through `src/DependencyVerify.jl`: `[deps]` must
-be a table, `[sources]` must be a table, each `[sources].<Name>` must be
-a table, and `<Name>.path` must exist and equal `".."`. If you edited a
-generated project and broke one of these invariants, the error message
-names the exact file and condition. Re-run `create_project` in a fresh
-directory if the project is not yet under version control.
+`verify_project` is strict by design. It performs **structural**
+checks — file presence, UUID matches, `[workspace]` membership and
+structure, `[sources]` paths, the CLI executable bit, root-dep
+isolation, nested `[deps]`/`[sources]` in each sub-environment, and
+(since 0.6.0) the structure of `app/Project.toml`:
 
-Note: `verify_project` deliberately does **not** check for the presence
-of `.git/`. A project generated with `--no-git`, or generated inside an
-existing worktree, is still consistent and must pass `verify_project`
-without complaint.
+- `name` equal to `<Name>CLI`,
+- deterministic `uuid5(root_uuid, "<Name>CLI")`,
+- `version` equal to the root package version,
+- `[deps]` and `[sources]` for the parent package,
+- `[apps]` containing the lowercased command name, and the value for
+  that key is a table.
+
+It checks that `app/src/<Name>CLI.jl` exists. The contents of the CLI
+source are not parsed or validated by `verify_project`; the functional
+`@main` entry point is exercised end-to-end by the `App: run
+end-to-end` test.
+
+If you edited a generated project and broke one of these invariants,
+the error message names the exact file and condition. `verify_project`
+deliberately does **not** check for the presence of `.git/` or of an
+`app/` directory when `initialize_app=false`.
 
 ### Rollback of a failed `release.jl --test`
 
-`release.jl` snapshots the affected files (`Project.toml`, `CLI/Project.toml`,
-`src/JuliaProjectBootstrap.jl`, `Manifest.toml`, plus per-env manifests
-if they exist) before writing. Two rollback cases are distinguished
-since v0.4.2:
+`release.jl` snapshots the affected files before writing. Two rollback
+cases are distinguished:
 
-- **Backup incomplete** (a `cp` failed part-way): the original files
-  were never modified; `restore!()` is **not** called, so an existing
-  `Manifest.toml` that failed to copy is left intact (previously it was
-  deleted by the cleanup loop).
+- **Backup incomplete**: the original files were never modified;
+  `restore!()` is **not** called.
 - **Backup complete, then failure**: `restore!()` runs. If the restore
-  itself fails (unlikely), both errors are reported and the backup
-  directory is **preserved** so files can be recovered manually.
-
-### `git` checks skipped
-
-`release.jl` uses `git rev-parse --is-inside-work-tree` (after
-`Sys.which("git")` to detect the binary). Three states are distinguished:
-
-- Inside a worktree — full checks;
-- Git installed but directory is not a worktree — skipped with a warning;
-- Git not found in `PATH` — skipped with a warning.
-
-Only the recognized `not a git repository` message from `git rev-parse`
-is classified as `:not_git`. Any other non-zero exit — a corrupted
-`.git/`, permission errors, unexpected git configuration — raises an
-exception with the captured `stderr`; it is never silently classified as
-"not a worktree" or "clean". The release still proceeds in the two
-skipped states above — useful when developing outside version control,
-but **not** recommended for released code.
+  itself fails, both errors are reported and the backup directory is
+  preserved for manual recovery.
 
 ### Slow first `Pkg.test()`
 
 The first run downloads `Documenter.jl`, `BenchmarkTools.jl`, and their
-artefacts (~5–15 s). Subsequent runs use the local depot and take ~15 s
-for the full default suite. The opt-in `FULL_DOCS` / `FULL_BENCHMARKS`
-suites add real `makedocs` / `@benchmark` runs on top of that.
+artefacts. Subsequent runs take ~40 s for the default suite (the two
+`App: run end-to-end` and `App: bin fallback` tests each spawn a Julia
+subprocess and run `Pkg.instantiate()`).
 
 ## Roadmap
 
-| Version        | Features                                                                                         |
-| -------------- | ------------------------------------------------------------------------------------------------ |
-| **0.1.0** ✅   | Package + Workspace + Tests + CLI                                                                |
-| **0.2.0** ✅   | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project`                         |
-| **0.3.0** ✅   | Documentation environment (`docs/`, Documenter.jl)                                               |
-| **0.4.0** ✅   | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                                        |
-| **0.4.1** ✅   | Release workflow hardening; license; troubleshooting                                             |
-| **0.4.2** ✅   | Release workflow fixes; duplicate-option rejection; strict `[workspace]` validation              |
-| **0.4.3** ✅   | `verify_project` hardening: nested `[deps]` / `[sources]` structure validation                   |
-| **0.5.0-a** ✅ | AutoGit (safe `git init` with worktree detection; `--no-git` opt-out)                            |
-| **0.5.0-b** ✅ | GitHub Actions CI in generated projects (`.github/workflows/ci.yml`, Julia 1.13 + latest matrix) |
-| 0.6.0          | Application support: separate `app/` package, Julia Apps (`[apps]`, `@main`)                     |
-| 0.7.0          | Project profiles (`--type package`, `--type cli`, `--type scientific`)                           |
-| 1.0.0          | Full scientific and engineering project generator                                                |
+| Version      | Features                                                                                                       |
+| ------------ | -------------------------------------------------------------------------------------------------------------- |
+| **0.1.0** ✅ | Package + Workspace + Tests + CLI                                                                              |
+| **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project`                                       |
+| **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                                                             |
+| **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                                                      |
+| **0.4.1** ✅ | Release workflow hardening; license; troubleshooting                                                           |
+| **0.4.2** ✅ | Release workflow fixes; duplicate-option rejection; strict `[workspace]` validation                            |
+| **0.4.3** ✅ | `verify_project` hardening: nested `[deps]` / `[sources]` structure validation                                 |
+| **0.5.0** ✅ | AutoGit (safe `git init` with worktree detection; `--no-git` opt-out); GitHub Actions CI in generated projects |
+| **0.6.0** ✅ | Application support: `app/` subproject, Julia Apps (`[apps]`, `@main`), `--no-app`                             |
+| 0.7.0        | Project profiles and configurable project layouts                                                              |
+| 1.0.0        | Full scientific and engineering project generator                                                              |
 
 ## License
 
