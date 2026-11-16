@@ -34,9 +34,13 @@ using JuliaProjectBootstrap: parse_new_args
             @test isabspath(spec.destination)
             @test !ispath(spec.destination)
             @test spec.initialize_git            # default is true (0.5.0)
+            @test spec.initialize_app            # default is true (0.6.0)
 
             spec2 = ProjectSpec("X"; parent=parent, initialize_git=false)
             @test !spec2.initialize_git
+
+            spec3 = ProjectSpec("Y"; parent=parent, initialize_app=false)
+            @test !spec3.initialize_app
         end
     end
 
@@ -46,6 +50,7 @@ using JuliaProjectBootstrap: parse_new_args
         @test o.version == v"0.1.0"
         @test !o.dry_run
         @test !o.no_git
+        @test !o.no_app
 
         o = parse_new_args(["ThermoCalc", "--version", "0.2.0"])
         @test o.version == v"0.2.0"
@@ -60,10 +65,22 @@ using JuliaProjectBootstrap: parse_new_args
         @test o.no_git
         @test !o.dry_run
 
-        # Combined flags (0.5.0)
+        o = parse_new_args(["ThermoCalc", "--no-app"])
+        @test o.no_app
+        @test !o.dry_run
+
+        # Combined flags
         o = parse_new_args(["ThermoCalc", "--dry-run", "--no-git"])
         @test o.dry_run
         @test o.no_git
+
+        o = parse_new_args(["ThermoCalc", "--dry-run", "--no-app"])
+        @test o.dry_run
+        @test o.no_app
+
+        o = parse_new_args(["ThermoCalc", "--no-git", "--no-app"])
+        @test o.no_git
+        @test o.no_app
 
         @test_throws ArgumentError parse_new_args(String[])
         @test_throws ArgumentError parse_new_args(["A", "B"])
@@ -74,11 +91,12 @@ using JuliaProjectBootstrap: parse_new_args
         @test_throws ArgumentError parse_new_args(["A", "--version"])
         @test_throws ArgumentError parse_new_args(["A", "--version", "--dry-run"])
 
-        # Duplicate options are rejected (0.4.2)
+        # Duplicate options are rejected (0.4.2 / 0.5.0 / 0.6.0)
         @test_throws ArgumentError parse_new_args(["A", "--path", "/a", "--path", "/b"])
         @test_throws ArgumentError parse_new_args(["A", "--version", "0.2.0", "--version", "0.3.0"])
         @test_throws ArgumentError parse_new_args(["A", "--dry-run", "--dry-run"])
         @test_throws ArgumentError parse_new_args(["A", "--no-git", "--no-git"])
+        @test_throws ArgumentError parse_new_args(["A", "--no-app", "--no-app"])
     end
 
     @testset "CLI --version disambiguation" begin
@@ -112,6 +130,7 @@ using JuliaProjectBootstrap: parse_new_args
             @test isdir(joinpath(path, "docs"))
             @test isdir(joinpath(path, "benchmarks"))
             @test isdir(joinpath(path, ".github", "workflows"))
+            @test isdir(joinpath(path, "app", "src"))
 
             @test isfile(joinpath(path, "Project.toml"))
             @test isfile(joinpath(path, "README.md"))
@@ -127,6 +146,8 @@ using JuliaProjectBootstrap: parse_new_args
             @test isfile(joinpath(path, "benchmarks", "Project.toml"))
             @test isfile(joinpath(path, "benchmarks", "runbenchmarks.jl"))
             @test isfile(joinpath(path, ".github", "workflows", "ci.yml"))
+            @test isfile(joinpath(path, "app", "Project.toml"))
+            @test isfile(joinpath(path, "app", "src", "ThermoCalcCLI.jl"))
 
             @test (filemode(joinpath(path, "bin", "thermocalc")) & 0o111) != 0
 
@@ -141,6 +162,7 @@ using JuliaProjectBootstrap: parse_new_args
             @test "test" in project["workspace"]["projects"]
             @test "docs" in project["workspace"]["projects"]
             @test "benchmarks" in project["workspace"]["projects"]
+            @test "app" in project["workspace"]["projects"]
             @test !haskey(project, "extras")
             @test !haskey(project, "targets")
             @test !haskey(get(project, "deps", Dict()), "BenchmarkTools")
@@ -170,6 +192,23 @@ using JuliaProjectBootstrap: parse_new_args
             @test bench_project["sources"]["ThermoCalc"]["path"] == ".."
             @test bench_project["deps"]["BenchmarkTools"] == "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
             @test bench_project["deps"]["ThermoCalc"] == string(spec.uuid)
+
+            # app/Project.toml (0.6.0)
+            app_project = TOML.parsefile(joinpath(path, "app", "Project.toml"))
+            @test app_project["name"] == "ThermoCalcCLI"
+            @test haskey(app_project, "uuid")
+            @test app_project["version"] == string(spec.version)
+            @test haskey(app_project["deps"], "ThermoCalc")
+            @test haskey(app_project["sources"], "ThermoCalc")
+            @test app_project["sources"]["ThermoCalc"]["path"] == ".."
+            @test haskey(app_project, "apps")
+            @test haskey(app_project["apps"], "thermocalc")
+
+            # app/src/ThermoCalcCLI.jl (0.6.0)
+            cli_source = read(joinpath(path, "app", "src", "ThermoCalcCLI.jl"), String)
+            @test occursin("module ThermoCalcCLI", cli_source)
+            @test occursin("using ThermoCalc", cli_source)
+            @test occursin("@main", cli_source)
 
             source = read(joinpath(path, "src", "ThermoCalc.jl"), String)
             @test occursin("module ThermoCalc", source)
@@ -221,6 +260,17 @@ using JuliaProjectBootstrap: parse_new_args
             )
             @test occursin("Hello from ThermoCalc!", greet_out)
 
+            # `bin/<name>` activates `app/`, and `using ThermoCalc` inside the
+            # CLI is resolved via `[sources].path = ".."` — that requires the
+            # root `Manifest.toml`. Instantiate first, matching the documented
+            # user workflow (Quick start → Pkg.instantiate() → ./bin/<name>).
+            withenv(
+                "JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing,
+            ) do
+                run(`$(Base.julia_cmd()) --startup-file=no --project=$path -e 'using Pkg; Pkg.instantiate()'`)
+            end
+
             cli = joinpath(path, "bin", "thermocalc")
             cli_out = withenv(
                 "JULIA_LOAD_PATH" => nothing,
@@ -262,11 +312,67 @@ using JuliaProjectBootstrap: parse_new_args
             #    reject heterogeneous arrays; the array text emitted by
             #    TOML.print for Vector{String} is matched verbatim.
             write(proj_path, replace(original,
-                "[\"test\", \"docs\", \"benchmarks\"]" => "[\"test\", 123]"))
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" => "[\"test\", 123]"))
             @test_throws ErrorException verify_project(spec)
 
-            # 4. Restore — verify_project passes again.
+            # 4. Root [deps] is a string (rather than a table).
             write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["deps"] = "invalid"
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 5. Restore — verify_project passes again.
+            write(proj_path, original)
+            @test verify_project(spec)
+        end
+    end
+
+    @testset "verify_project: app structure" begin
+        mktempdir() do parent
+            spec = ProjectSpec("AppStructProbe"; parent=parent,
+                initialize_git=false)
+            create_project(spec)
+
+            app_proj_path = joinpath(spec.destination, "app", "Project.toml")
+            original = read(app_proj_path, String)
+
+            # 1. [apps] section missing.
+            project = TOML.parsefile(app_proj_path)
+            delete!(project, "apps")
+            open(app_proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 2. [apps] present but without the CLI command key.
+            write(app_proj_path, original)
+            project = TOML.parsefile(app_proj_path)
+            project["apps"] = Dict{String,Any}()
+            open(app_proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 3. [sources] missing the parent-package entry.
+            write(app_proj_path, original)
+            project = TOML.parsefile(app_proj_path)
+            delete!(project["sources"], spec.name)
+            open(app_proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 4. `name` does not match "<Name>CLI".
+            write(app_proj_path, original)
+            project = TOML.parsefile(app_proj_path)
+            project["name"] = "WrongName"
+            open(app_proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # 5. [apps].<command> is a string, not a table.
+            write(app_proj_path, original)
+            project = TOML.parsefile(app_proj_path)
+            project["apps"][lowercase(spec.name)] = "invalid"
+            open(app_proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            # Restore — passes.
+            write(app_proj_path, original)
             @test verify_project(spec)
         end
     end
@@ -488,12 +594,84 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # ----- App: `julia -m <Name>CLI` runs the `@main` entry point -----
+    # Spans the full chain: `[apps]` registration in `app/Project.toml`,
+    # `@main` in `app/src/<Name>CLI.jl`, and `[sources].path = ".."` that
+    # resolves the parent package. Requires the workspace to be
+    # instantiated first (`Pkg.instantiate()` on the root) so that
+    # `using <Name>` inside the CLI resolves through `[sources]`.
+    @testset "App: run end-to-end" begin
+        mktempdir() do parent
+            spec = ProjectSpec("AppRunProbe"; parent=parent,
+                initialize_git=false)
+            path = create_project(spec)
+
+            withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+                run(`$(Base.julia_cmd()) --startup-file=no --project=$path -e 'using Pkg; Pkg.instantiate()'`)
+            end
+
+            out = withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$(joinpath(path, "app")) -m AppRunProbeCLI`, String)
+            end
+            @test occursin("AppRunProbe started!", out)
+            @test occursin("Hello from AppRunProbe!", out)
+        end
+    end
+
+    # ----- App: `bin/<name>` fallback delegates to the same `@main` -----
+    @testset "App: bin fallback" begin
+        mktempdir() do parent
+            spec = ProjectSpec("AppBinProbe"; parent=parent,
+                initialize_git=false)
+            path = create_project(spec)
+
+            withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+                run(`$(Base.julia_cmd()) --startup-file=no --project=$path -e 'using Pkg; Pkg.instantiate()'`)
+            end
+
+            cli = joinpath(path, "bin", "appbinprobe")
+            out = withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+                read(`$cli`, String)
+            end
+            @test occursin("AppBinProbe started!", out)
+            @test occursin("Hello from AppBinProbe!", out)
+        end
+    end
+
+    # ----- App: `bin/<name>` without `app/` uses the library directly -----
+    # With `initialize_app=false` the bin script activates the root project
+    # and calls the library, no `[sources]` resolution is needed — so no
+    # `Pkg.instantiate()` step is required here.
+    @testset "App: bin fallback (no app)" begin
+        mktempdir() do parent
+            spec = ProjectSpec("BinNoAppProbe"; parent=parent,
+                initialize_git=false, initialize_app=false)
+            path = create_project(spec)
+
+            @test !isdir(joinpath(path, "app"))
+
+            cli = joinpath(path, "bin", "binnoappprobe")
+            out = withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+                read(`$cli`, String)
+            end
+            @test occursin("BinNoAppProbe started!", out)
+            @test occursin("Hello from BinNoAppProbe!", out)
+        end
+    end
+
+    # ----- App: `initialize_app=false` produces no app/ and no "app" in workspace -----
+    @testset "App: --no-app" begin
+        mktempdir() do parent
+            spec = ProjectSpec("NoAppProbe"; parent=parent,
+                initialize_git=false, initialize_app=false)
+            path = create_project(spec)
+            @test !isdir(joinpath(path, "app"))
+            proj = TOML.parsefile(joinpath(path, "Project.toml"))
+            @test !("app" in proj["workspace"]["projects"])
+        end
+    end
+
     # ----- CLI end-to-end: `--no-git` must reach `create_project` -----
-    # Parser and generator are covered separately above. This test spans
-    # the full chain: parse_new_args → ProjectSpec(initialize_git=!no_git)
-    # → create_project skips `git init`. Guards against a future rename
-    # (e.g. `opts.no_git` → `opts.skip_git`) that would silently drop the
-    # flag while both unit layers keep passing.
     @testset "CLI --no-git end-to-end" begin
         if Sys.which("git") === nothing
             @info "git not found in PATH; skipping CLI --no-git end-to-end"
@@ -502,7 +680,7 @@ using JuliaProjectBootstrap: parse_new_args
 
             mktempdir() do parent
                 out = withenv("JULIA_LOAD_PATH" => nothing,
-                              "JULIA_PROJECT" => nothing) do
+                    "JULIA_PROJECT" => nothing) do
                     read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new NoGitProbe --path $parent --no-git`, String)
                 end
                 @test occursin("created successfully", out)
@@ -512,22 +690,35 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- CLI --dry-run: preview must reflect actual git outcome -----
-    # `preview_project` distinguishes four cases: initialize, --no-git,
-    # git not on PATH, inside existing worktree. This test covers the
-    # first two (the last two are environment-dependent) and verifies
-    # that nothing is created on disk.
+    # ----- CLI end-to-end: `--no-app` must reach `create_project` -----
+    @testset "CLI --no-app end-to-end" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new NoAppCliProbe --path $parent --no-app --no-git`, String)
+            end
+            @test occursin("created successfully", out)
+            @test isdir(joinpath(parent, "NoAppCliProbe"))
+            @test !isdir(joinpath(parent, "NoAppCliProbe", "app"))
+        end
+    end
+
+    # ----- CLI --dry-run: preview must reflect actual git/app outcome -----
     @testset "CLI --dry-run output" begin
         cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
 
         mktempdir() do parent
             out = withenv("JULIA_LOAD_PATH" => nothing,
-                          "JULIA_PROJECT" => nothing) do
+                "JULIA_PROJECT" => nothing) do
                 read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new DryProbe --path $parent --dry-run`, String)
             end
             @test occursin("Would create project at:", out)
             @test occursin("DryProbe", out)
             @test occursin("git:", out)
+            @test occursin("app:", out)
+            @test occursin("initialize (app/)", out)
             @test occursin("src/DryProbe.jl", out)
             @test occursin("bin/dryprobe", out)  # lowercase
             @test !ispath(joinpath(parent, "DryProbe"))
@@ -535,10 +726,11 @@ using JuliaProjectBootstrap: parse_new_args
 
         mktempdir() do parent
             out = withenv("JULIA_LOAD_PATH" => nothing,
-                          "JULIA_PROJECT" => nothing) do
-                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new DryProbe --path $parent --dry-run --no-git`, String)
+                "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new DryProbe --path $parent --dry-run --no-git --no-app`, String)
             end
             @test occursin("skip (--no-git)", out)
+            @test occursin("skip (--no-app)", out)
         end
     end
 end

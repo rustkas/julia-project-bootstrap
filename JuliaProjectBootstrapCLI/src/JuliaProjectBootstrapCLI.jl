@@ -19,17 +19,12 @@ function print_help(io::IO = stdout)
       --version <SEMVER>   Package version (default: 0.1.0)
       --dry-run            Show what would be created without creating anything
       --no-git             Skip `git init` in the generated project
+      --no-app             Skip `app/` subproject (CLI) in the generated project
       -h, --help           Show help
       --version            Show CLI version
     """)
 end
 
-# Reports the git outcome that `create_project` would produce for `spec`,
-# not merely `spec.initialize_git`. The three skip paths mirror the
-# AutoGit block in `create_project`; the error case mirrors the
-# `is_inside_git_worktree` contract (unexpected `git rev-parse` failure
-# propagates as an exception, so `--dry-run` shows what will actually
-# happen — success or exception — instead of a misleading "initialize".
 function _git_preview(spec::ProjectSpec)
     if !spec.initialize_git
         return "skip (--no-git)"
@@ -48,21 +43,36 @@ function _git_preview(spec::ProjectSpec)
     end
 end
 
+function _app_preview(spec::ProjectSpec)
+    if spec.initialize_app
+        return "initialize (app/)"
+    else
+        return "skip (--no-app)"
+    end
+end
+
 function preview_project(spec::ProjectSpec)
     println("Would create project at: ", spec.destination)
     println("  name:    ", spec.name)
     println("  uuid:    ", spec.uuid)
     println("  version: ", spec.version)
     println("  git:     ", _git_preview(spec))
+    println("  app:     ", _app_preview(spec))
     println("  files:")
-    for f in ["Project.toml", "README.md", ".gitignore",
-              "src/$(spec.name).jl",
-              "test/Project.toml", "test/runtests.jl",
-              "docs/Project.toml", "docs/make.jl",
-              "docs/src/index.md", "docs/src/api.md",
-              "benchmarks/Project.toml", "benchmarks/runbenchmarks.jl",
-              "bin/$(lowercase(spec.name))"]
+    base_files = ["Project.toml", "README.md", ".gitignore",
+                  "src/$(spec.name).jl",
+                  "test/Project.toml", "test/runtests.jl",
+                  "docs/Project.toml", "docs/make.jl",
+                  "docs/src/index.md", "docs/src/api.md",
+                  "benchmarks/Project.toml", "benchmarks/runbenchmarks.jl",
+                  ".github/workflows/ci.yml",
+                  "bin/$(lowercase(spec.name))"]
+    for f in base_files
         println("    ", f)
+    end
+    if spec.initialize_app
+        println("    app/Project.toml")
+        println("    app/src/$(spec.name)CLI.jl")
     end
 end
 
@@ -93,7 +103,8 @@ function (@main)(args)
         spec = ProjectSpec(opts.name;
                            parent=opts.parent,
                            version=opts.version,
-                           initialize_git=!opts.no_git)
+                           initialize_git=!opts.no_git,
+                           initialize_app=!opts.no_app)
 
         if opts.dry_run
             preview_project(spec)
