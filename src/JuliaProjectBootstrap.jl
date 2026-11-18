@@ -12,7 +12,9 @@ include("ProjectTemplates.jl")
 include("DependencyVerify.jl")
 include("ProjectGenerator.jl")
 
-export version, ProjectSpec, validate_name, validate_destination,
+export version, ProjectSpec, PROFILES,
+       validate_name, validate_destination,
+       validate_profile, validate_environments,
        create_project, verify_project, parse_new_args
 
 version() = VERSION

@@ -32,58 +32,74 @@ function is_inside_git_worktree(dir::AbstractString)
 end
 
 
+# Create the project described by `spec`.
+#
+# Every directory and file gated by an environment is written only if
+# `spec.environments` contains that environment. Base files (root
+# `Project.toml`, `README.md`, `.gitignore`, `src/`, `bin/`,
+# `.github/workflows/ci.yml`) are always written. See TZ 0.7.0 §5.5.
 function create_project(spec::ProjectSpec)
     validate_destination(spec.destination)
     destination = spec.destination
+    envs = spec.environments
     mkdir(destination)
     try
-        src_dir = joinpath(destination, "src")
-        test_dir = joinpath(destination, "test")
-        bin_dir = joinpath(destination, "bin")
-        docs_dir = joinpath(destination, "docs")
-        docs_src = joinpath(docs_dir, "src")
-        bench_dir = joinpath(destination, "benchmarks")
-        gh_dir = joinpath(destination, ".github", "workflows")
-        app_dir = joinpath(destination, "app")
-        app_src = joinpath(app_dir, "src")
+        src_dir  = joinpath(destination, "src")
+        bin_dir  = joinpath(destination, "bin")
+        gh_dir   = joinpath(destination, ".github", "workflows")
 
         mkpath(src_dir)
-        mkpath(test_dir)
         mkpath(bin_dir)
-        mkpath(docs_src)
-        mkpath(bench_dir)
         mkpath(gh_dir)
-        if spec.initialize_app
-            mkpath(app_src)
-        end
 
+        # --- Always-present base files ---
         write(joinpath(destination, "Project.toml"), project_toml(spec))
         write(joinpath(destination, "README.md"), readme_template(spec))
         write(joinpath(destination, ".gitignore"), gitignore_template())
 
         write(joinpath(src_dir, "$(spec.name).jl"), source_template(spec))
 
-        write(joinpath(test_dir, "Project.toml"), test_project_toml(spec))
-        write(joinpath(test_dir, "runtests.jl"), test_template(spec))
-
-        write(joinpath(docs_dir, "Project.toml"), docs_project_toml(spec))
-        write(joinpath(docs_dir, "make.jl"), docs_make_template(spec))
-        write(joinpath(docs_src, "index.md"), docs_index_template(spec))
-        write(joinpath(docs_src, "api.md"), docs_api_template(spec))
-
-        write(joinpath(bench_dir, "Project.toml"), benchmarks_project_toml(spec))
-        write(joinpath(bench_dir, "runbenchmarks.jl"), benchmarks_run_template(spec))
-
         write(joinpath(gh_dir, "ci.yml"), ci_workflow_template(spec))
-
-        if spec.initialize_app
-            write(joinpath(app_dir, "Project.toml"), app_project_toml(spec))
-            write(joinpath(app_src, "$(spec.name)CLI.jl"), app_source_template(spec))
-        end
 
         cli_path = joinpath(bin_dir, lowercase(spec.name))
         write(cli_path, bin_template(spec))
         chmod(cli_path, 0o755)
+
+        # --- :test (required in every profile, but gated for symmetry) ---
+        if :test in envs
+            test_dir = joinpath(destination, "test")
+            mkpath(test_dir)
+            write(joinpath(test_dir, "Project.toml"), test_project_toml(spec))
+            write(joinpath(test_dir, "runtests.jl"), test_template(spec))
+        end
+
+        # --- :docs ---
+        if :docs in envs
+            docs_dir = joinpath(destination, "docs")
+            docs_src = joinpath(docs_dir, "src")
+            mkpath(docs_src)
+            write(joinpath(docs_dir, "Project.toml"), docs_project_toml(spec))
+            write(joinpath(docs_dir, "make.jl"), docs_make_template(spec))
+            write(joinpath(docs_src, "index.md"), docs_index_template(spec))
+            write(joinpath(docs_src, "api.md"), docs_api_template(spec))
+        end
+
+        # --- :benchmarks ---
+        if :benchmarks in envs
+            bench_dir = joinpath(destination, "benchmarks")
+            mkpath(bench_dir)
+            write(joinpath(bench_dir, "Project.toml"), benchmarks_project_toml(spec))
+            write(joinpath(bench_dir, "runbenchmarks.jl"), benchmarks_run_template(spec))
+        end
+
+        # --- :app ---
+        if :app in envs
+            app_dir = joinpath(destination, "app")
+            app_src = joinpath(app_dir, "src")
+            mkpath(app_src)
+            write(joinpath(app_dir, "Project.toml"), app_project_toml(spec))
+            write(joinpath(app_src, "$(spec.name)CLI.jl"), app_source_template(spec))
+        end
 
         # AutoGit: initialize a git repository unless explicitly disabled
         # or the destination is already inside an existing worktree (to
@@ -117,34 +133,96 @@ function create_project(spec::ProjectSpec)
 end
 
 
+# Check an existing project against `spec`. Every check that involves an
+# environment-gated artefact runs only when `spec.environments` contains
+# that environment; when the environment is absent the corresponding
+# directory must **not** exist. Base checks (root `Project.toml`,
+# `[workspace]`, root-dep isolation, CLI bit) always run. See TZ 0.7.0 §6.
+#
+# Since 0.7.0 (audit 4.4, 4.5):
+#   * root `Project.toml` is validated with explicit `haskey` + type
+#     checks for `name`/`uuid`/`version` — a corrupted file yields
+#     "Project.toml: missing required key \"uuid\"" instead of a raw
+#     `KeyError`;
+#   * `[workspace].projects` is validated for duplicates, absolute paths
+#     and `..` components, not only for missing/extra required entries.
 function verify_project(spec::ProjectSpec)
     destination = spec.destination
+    envs = spec.environments
 
-    # 1. Files (unconditionally required; app/ handled in block 10)
-    required = [
+    # 1. Base files (always required).
+    base_required = [
         "Project.toml", "README.md", ".gitignore",
         "src/$(spec.name).jl",
-        "test/Project.toml", "test/runtests.jl",
         "bin/$(lowercase(spec.name))",
-        "docs/Project.toml",
-        "docs/make.jl",
-        "docs/src/index.md",
-        "docs/src/api.md",
-        "benchmarks/Project.toml",
-        "benchmarks/runbenchmarks.jl",
         ".github/workflows/ci.yml",
     ]
-    for f in required
+    for f in base_required
         isfile(joinpath(destination, f)) || error("Missing expected file: $f")
     end
 
-    # 2. Root Project.toml consistency with ProjectSpec
+    # 2. Environment-gated files (present only if the environment is on).
+    if :test in envs
+        for f in ["test/Project.toml", "test/runtests.jl"]
+            isfile(joinpath(destination, f)) || error("Missing expected file: $f")
+        end
+    end
+    if :docs in envs
+        for f in ["docs/Project.toml", "docs/make.jl",
+                  "docs/src/index.md", "docs/src/api.md"]
+            isfile(joinpath(destination, f)) || error("Missing expected file: $f")
+        end
+    end
+    if :benchmarks in envs
+        for f in ["benchmarks/Project.toml", "benchmarks/runbenchmarks.jl"]
+            isfile(joinpath(destination, f)) || error("Missing expected file: $f")
+        end
+    end
+    if :app in envs
+        for f in ["app/Project.toml", "app/src/$(spec.name)CLI.jl"]
+            isfile(joinpath(destination, f)) || error("Missing expected file: $f")
+        end
+    end
+
+    # 3. Absent-environment directories must not exist.
+    #    (`:test` is required by `validate_environments`, so the `test/`
+    #    absence branch is unreachable via `ProjectSpec`; written for
+    #    symmetry with the other environments.)
+    if !(:test in envs)
+        !isdir(joinpath(destination, "test")) ||
+            error("Unexpected test/ directory (test not in environments)")
+    end
+    if !(:docs in envs)
+        !isdir(joinpath(destination, "docs")) ||
+            error("Unexpected docs/ directory (docs not in environments)")
+    end
+    if !(:benchmarks in envs)
+        !isdir(joinpath(destination, "benchmarks")) ||
+            error("Unexpected benchmarks/ directory (benchmarks not in environments)")
+    end
+    if !(:app in envs)
+        !isdir(joinpath(destination, "app")) ||
+            error("Unexpected app/ directory (app not in environments)")
+    end
+
+    # 4. Root Project.toml consistency with ProjectSpec.
+    #    Audit 4.4: explicit presence and type checks so that a corrupted
+    #    Project.toml produces a clear, actionable error message instead
+    #    of an internal `KeyError` / `MethodError`.
     project = TOML.parsefile(joinpath(destination, "Project.toml"))
+    project isa AbstractDict ||
+        error("Project.toml must be a TOML table, got $(typeof(project))")
+    for key in ("name", "uuid", "version")
+        haskey(project, key) ||
+            error("Project.toml: missing required key \"$key\"")
+        project[key] isa AbstractString ||
+            error("Project.toml: \"$key\" must be a string, got $(typeof(project[key]))")
+    end
     project["name"] == spec.name || error("Name mismatch: $(project["name"]) ≠ $(spec.name)")
     project["uuid"] == string(spec.uuid) || error("UUID mismatch")
     project["version"] == string(spec.version) || error("Version mismatch")
 
-    # 3. Root dependency isolation: auxiliary tools must not leak into the package
+    # 5. Root dependency isolation: auxiliary tools must not leak into the package.
     root_deps = get(project, "deps", Dict{String,Any}())
     root_deps isa AbstractDict ||
         error("Project.toml [deps] must be a table, got $(typeof(root_deps))")
@@ -153,7 +231,12 @@ function verify_project(spec::ProjectSpec)
             error("$forbidden must not be a root dependency")
     end
 
-    # 4. Workspace structure and membership (0.6.0: "app" conditional)
+    # 6. Workspace structure and membership — one check per environment.
+    #    Audit 4.5: additionally reject duplicate entries, absolute paths
+    #    and `..` components. Previously only membership (present/absent
+    #    per environment) was validated, which accepted e.g.
+    #    `["test", "test"]` or `["test", "../evil"]` as syntactically
+    #    valid.
     haskey(project, "workspace") || error("Missing [workspace] section")
     workspace = project["workspace"]
     workspace isa AbstractDict ||
@@ -163,76 +246,83 @@ function verify_project(spec::ProjectSpec)
     ws = workspace["projects"]
     (ws isa AbstractVector && all(x -> x isa AbstractString, ws)) ||
         error("[workspace].projects must be an array of strings, got $(typeof(ws))")
-    "test" in ws || error("[workspace] must include \"test\"")
-    "docs" in ws || error("[workspace] must include \"docs\"")
-    "benchmarks" in ws || error("[workspace] must include \"benchmarks\"")
-    if spec.initialize_app
-        "app" in ws ||
-            error("[workspace] must include \"app\" (initialize_app=true)")
-    else
-        !("app" in ws) ||
-            error("[workspace] must not include \"app\" (initialize_app=false)")
+    length(ws) == length(unique(ws)) ||
+        error("[workspace].projects contains duplicate entries: $ws")
+    for x in ws
+        isabspath(x) &&
+            error("[workspace].projects entry must be relative, got absolute path: $(repr(x))")
+        occursin(r"(^|/)\.\.(/|$)", x) &&
+            error("[workspace].projects entry must not contain \"..\": $(repr(x))")
+    end
+    for env in VALID_ENVIRONMENTS
+        name = String(env)
+        if env in envs
+            name in ws ||
+                error("[workspace] must include \"$name\" ($env in environments)")
+        else
+            !(name in ws) ||
+                error("[workspace] must not include \"$name\" ($env not in environments)")
+        end
     end
 
-    # 5. No legacy sections
+    # 7. No legacy sections.
     haskey(project, "extras") && error("Legacy section [extras] found")
     haskey(project, "targets") && error("Legacy section [targets] found")
 
-    # 6. test/Project.toml: [deps] and [sources] with path = ".."
-    test_project = TOML.parsefile(joinpath(destination, "test", "Project.toml"))
-    test_deps = verify_deps_table(test_project, "test/Project.toml")
-    haskey(test_deps, spec.name) ||
-        error("test/Project.toml missing $(spec.name)")
-    haskey(test_deps, "Test") ||
-        error("test/Project.toml missing Test")
-    test_deps[spec.name] == string(spec.uuid) ||
-        error("test/Project.toml has wrong UUID for $(spec.name)")
-    test_deps["Test"] == TEST_UUID ||
-        error("test/Project.toml has wrong UUID for Test")
-    verify_source_entry(test_project, "test/Project.toml", spec.name)
+    # 8. test/Project.toml: [deps] and [sources] with path = "..".
+    if :test in envs
+        test_project = TOML.parsefile(joinpath(destination, "test", "Project.toml"))
+        test_deps = verify_deps_table(test_project, "test/Project.toml")
+        haskey(test_deps, spec.name) ||
+            error("test/Project.toml missing $(spec.name)")
+        haskey(test_deps, "Test") ||
+            error("test/Project.toml missing Test")
+        test_deps[spec.name] == string(spec.uuid) ||
+            error("test/Project.toml has wrong UUID for $(spec.name)")
+        test_deps["Test"] == TEST_UUID ||
+            error("test/Project.toml has wrong UUID for Test")
+        verify_source_entry(test_project, "test/Project.toml", spec.name)
+    end
 
-    # 7. docs/Project.toml: Documenter + parent package via [sources]
-    docs_project = TOML.parsefile(joinpath(destination, "docs", "Project.toml"))
-    docs_deps = verify_deps_table(docs_project, "docs/Project.toml")
-    haskey(docs_deps, "Documenter") ||
-        error("docs/Project.toml missing Documenter")
-    haskey(docs_deps, spec.name) ||
-        error("docs/Project.toml missing $(spec.name)")
-    docs_deps["Documenter"] == DOCUMENTER_UUID ||
-        error("docs/Project.toml has wrong UUID for Documenter")
-    docs_deps[spec.name] == string(spec.uuid) ||
-        error("docs/Project.toml has wrong UUID for $(spec.name)")
-    verify_source_entry(docs_project, "docs/Project.toml", spec.name)
+    # 9. docs/Project.toml: Documenter + parent package via [sources].
+    if :docs in envs
+        docs_project = TOML.parsefile(joinpath(destination, "docs", "Project.toml"))
+        docs_deps = verify_deps_table(docs_project, "docs/Project.toml")
+        haskey(docs_deps, "Documenter") ||
+            error("docs/Project.toml missing Documenter")
+        haskey(docs_deps, spec.name) ||
+            error("docs/Project.toml missing $(spec.name)")
+        docs_deps["Documenter"] == DOCUMENTER_UUID ||
+            error("docs/Project.toml has wrong UUID for Documenter")
+        docs_deps[spec.name] == string(spec.uuid) ||
+            error("docs/Project.toml has wrong UUID for $(spec.name)")
+        verify_source_entry(docs_project, "docs/Project.toml", spec.name)
+    end
 
-    # 8. benchmarks/Project.toml: BenchmarkTools + parent package via [sources]
-    bench_project = TOML.parsefile(joinpath(destination, "benchmarks", "Project.toml"))
-    bench_deps = verify_deps_table(bench_project, "benchmarks/Project.toml")
-    haskey(bench_deps, "BenchmarkTools") ||
-        error("benchmarks/Project.toml missing BenchmarkTools")
-    haskey(bench_deps, spec.name) ||
-        error("benchmarks/Project.toml missing $(spec.name)")
-    bench_deps["BenchmarkTools"] == BENCHMARKTOOLS_UUID ||
-        error("benchmarks/Project.toml has wrong UUID for BenchmarkTools")
-    bench_deps[spec.name] == string(spec.uuid) ||
-        error("benchmarks/Project.toml has wrong UUID for $(spec.name)")
-    verify_source_entry(bench_project, "benchmarks/Project.toml", spec.name)
+    # 10. benchmarks/Project.toml: BenchmarkTools + parent package via [sources].
+    if :benchmarks in envs
+        bench_project = TOML.parsefile(joinpath(destination, "benchmarks", "Project.toml"))
+        bench_deps = verify_deps_table(bench_project, "benchmarks/Project.toml")
+        haskey(bench_deps, "BenchmarkTools") ||
+            error("benchmarks/Project.toml missing BenchmarkTools")
+        haskey(bench_deps, spec.name) ||
+            error("benchmarks/Project.toml missing $(spec.name)")
+        bench_deps["BenchmarkTools"] == BENCHMARKTOOLS_UUID ||
+            error("benchmarks/Project.toml has wrong UUID for BenchmarkTools")
+        bench_deps[spec.name] == string(spec.uuid) ||
+            error("benchmarks/Project.toml has wrong UUID for $(spec.name)")
+        verify_source_entry(bench_project, "benchmarks/Project.toml", spec.name)
+    end
 
-    # 9. CLI executable bit
+    # 11. CLI executable bit (always present).
     cli = joinpath(destination, "bin", lowercase(spec.name))
     (filemode(cli) & 0o111) != 0 || error("CLI is not executable")
 
-    # 10. app/ subproject (0.6.0)
-    app_dir = joinpath(destination, "app")
-    app_project = joinpath(app_dir, "Project.toml")
-    app_cli_source = joinpath(app_dir, "src", "$(spec.name)CLI.jl")
-
-    if spec.initialize_app
-        isdir(app_dir) ||
-            error("Missing app/ directory (initialize_app=true)")
-        isfile(app_project) ||
-            error("Missing expected file: app/Project.toml")
-        isfile(app_cli_source) ||
-            error("Missing expected file: app/src/$(spec.name)CLI.jl")
+    # 12. app/ subproject — only if `:app in envs`.
+    if :app in envs
+        app_dir        = joinpath(destination, "app")
+        app_project    = joinpath(app_dir, "Project.toml")
+        app_cli_source = joinpath(app_dir, "src", "$(spec.name)CLI.jl")
 
         app_proj = TOML.parsefile(app_project)
 
@@ -253,17 +343,17 @@ function verify_project(spec::ProjectSpec)
         app_proj["version"] == string(spec.version) ||
             error("app/Project.toml version must match main package version")
 
-        # [deps]: parent package with correct UUID
+        # [deps]: parent package with correct UUID.
         app_deps = verify_deps_table(app_proj, "app/Project.toml")
         haskey(app_deps, spec.name) ||
             error("app/Project.toml missing $(spec.name)")
         app_deps[spec.name] == string(spec.uuid) ||
             error("app/Project.toml has wrong UUID for $(spec.name)")
 
-        # [sources]: parent package path = ".."
+        # [sources]: parent package path = "..".
         verify_source_entry(app_proj, "app/Project.toml", spec.name)
 
-        # [apps]: table containing the executable command name
+        # [apps]: table containing the executable command name.
         haskey(app_proj, "apps") ||
             error("app/Project.toml missing [apps] section")
         apps = app_proj["apps"]
@@ -275,9 +365,6 @@ function verify_project(spec::ProjectSpec)
         app_entry = apps[cli_name]
         app_entry isa AbstractDict ||
             error("app/Project.toml [apps].$cli_name must be a table, got $(typeof(app_entry))")
-    else
-        !isdir(app_dir) ||
-            error("Unexpected app/ directory (initialize_app=false)")
     end
 
     return true

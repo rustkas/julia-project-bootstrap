@@ -1,5 +1,6 @@
 using Test
 using TOML
+using UUIDs
 using JuliaProjectBootstrap
 using JuliaProjectBootstrap: parse_new_args
 
@@ -26,6 +27,31 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # ---------- 0.7.0: profiles and environments ----------
+
+    @testset "validate_profile" begin
+        for p in (:full, :package, :scientific, :cli)
+            @test validate_profile(p)
+        end
+        @test_throws ArgumentError validate_profile(:bogus)
+    end
+
+    @testset "validate_environments" begin
+        @test validate_environments(Set([:test]))
+        @test validate_environments(Set([:test, :docs, :benchmarks, :app]))
+        @test_throws ArgumentError validate_environments(Set{Symbol}())
+        @test_throws ArgumentError validate_environments(Set([:docs]))
+        @test_throws ArgumentError validate_environments(Set([:test, :bogus]))
+    end
+
+    @testset "PROFILES registry" begin
+        @test length(PROFILES) == 4
+        @test PROFILES[:full] == Set([:test, :docs, :benchmarks, :app])
+        @test PROFILES[:package] == Set([:test])
+        @test PROFILES[:scientific] == Set([:test, :docs, :benchmarks])
+        @test PROFILES[:cli] == Set([:test, :app])
+    end
+
     @testset "ProjectSpec" begin
         mktempdir() do parent
             spec = ProjectSpec("ThermoCalc"; parent=parent)
@@ -33,15 +59,58 @@ using JuliaProjectBootstrap: parse_new_args
             @test spec.version == v"0.1.0"
             @test isabspath(spec.destination)
             @test !ispath(spec.destination)
-            @test spec.initialize_git            # default is true (0.5.0)
-            @test spec.initialize_app            # default is true (0.6.0)
+            @test spec.initialize_git                      # default is true (0.5.0)
+            @test spec.profile === :full                   # default is :full (0.7.0)
+            @test spec.environments == Set([:test, :docs, :benchmarks, :app])
 
             spec2 = ProjectSpec("X"; parent=parent, initialize_git=false)
             @test !spec2.initialize_git
 
-            spec3 = ProjectSpec("Y"; parent=parent, initialize_app=false)
-            @test !spec3.initialize_app
+            # 0.7.0: `initialize_app` field no longer exists
+            @test !hasproperty(spec, :initialize_app)
         end
+    end
+
+    @testset "ProjectSpec: profile resolution" begin
+        mktempdir() do parent
+            for (profile, expected) in (
+                (:full,       Set([:test, :docs, :benchmarks, :app])),
+                (:package,    Set([:test])),
+                (:scientific, Set([:test, :docs, :benchmarks])),
+                (:cli,        Set([:test, :app])),
+            )
+                spec = ProjectSpec("Prof$(profile)"; parent=parent, profile=profile)
+                @test spec.profile === profile
+                @test spec.environments == expected
+            end
+
+            @test_throws ArgumentError ProjectSpec("Bad"; parent=parent, profile=:nope)
+        end
+    end
+
+    @testset "ProjectSpec: environments override" begin
+        mktempdir() do parent
+            s = ProjectSpec("Ov"; parent=parent, environments=Set([:test, :docs]))
+            @test s.environments == Set([:test, :docs])
+            @test s.profile === :full  # informational only
+
+            s = ProjectSpec("Ov2"; parent=parent, profile=:package,
+                            environments=Set([:test, :app]))
+            @test s.profile === :package
+            @test s.environments == Set([:test, :app])
+
+            @test_throws ArgumentError ProjectSpec("Ov3"; parent=parent,
+                environments=Set{Symbol}())
+            @test_throws ArgumentError ProjectSpec("Ov4"; parent=parent,
+                environments=Set([:docs]))
+        end
+    end
+
+    @testset "ProjectSpec: 0.6.0 positional constructor gone" begin
+        # 0.7.0 removed `initialize_app`; the 6-arg positional form from
+        # 0.6.0 raises MethodError.
+        @test_throws MethodError ProjectSpec("X", "/tmp/x", v"0.1.0",
+                                             uuid4(), true, true)
     end
 
     @testset "CLI argument parsing" begin
@@ -51,6 +120,8 @@ using JuliaProjectBootstrap: parse_new_args
         @test !o.dry_run
         @test !o.no_git
         @test !o.no_app
+        @test o.profile === :full    # 0.7.0
+        @test o.envs === nothing     # 0.7.0
 
         o = parse_new_args(["ThermoCalc", "--version", "0.2.0"])
         @test o.version == v"0.2.0"
@@ -91,12 +162,127 @@ using JuliaProjectBootstrap: parse_new_args
         @test_throws ArgumentError parse_new_args(["A", "--version"])
         @test_throws ArgumentError parse_new_args(["A", "--version", "--dry-run"])
 
-        # Duplicate options are rejected (0.4.2 / 0.5.0 / 0.6.0)
+        # Duplicate options are rejected (0.4.2 / 0.5.0 / 0.6.0 / 0.7.0)
         @test_throws ArgumentError parse_new_args(["A", "--path", "/a", "--path", "/b"])
         @test_throws ArgumentError parse_new_args(["A", "--version", "0.2.0", "--version", "0.3.0"])
         @test_throws ArgumentError parse_new_args(["A", "--dry-run", "--dry-run"])
         @test_throws ArgumentError parse_new_args(["A", "--no-git", "--no-git"])
         @test_throws ArgumentError parse_new_args(["A", "--no-app", "--no-app"])
+        @test_throws ArgumentError parse_new_args(["A", "--profile", "full", "--profile", "package"])
+
+        # --- 0.7.0: --profile and --env ---
+        o = parse_new_args(["X", "--profile", "scientific"])
+        @test o.profile === :scientific
+        @test o.envs === nothing
+
+        o = parse_new_args(["X", "--env", "test"])
+        @test o.envs == [:test]
+
+        o = parse_new_args(["X", "--env", "test", "--env", "docs"])
+        @test o.envs == [:test, :docs]
+
+        o = parse_new_args(["X", "--env", "test", "--env", "test"])
+        @test o.envs == [:test]  # deduplicated
+
+        o = parse_new_args(["X", "--profile", "full", "--env", "test", "--env", "app"])
+        @test o.profile === :full
+        @test o.envs == [:test, :app]
+
+        @test_throws ArgumentError parse_new_args(["X", "--profile", "bogus"])
+        @test_throws ArgumentError parse_new_args(["X", "--env", "bogus"])
+        @test_throws ArgumentError parse_new_args(["X", "--env", "docs"])  # no :test
+        @test_throws ArgumentError parse_new_args(["X", "--env", "--dry-run"])
+        @test_throws ArgumentError parse_new_args(["X", "--profile", "--dry-run"])
+    end
+
+    @testset "CLI: --profile" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                          "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new ProfPkg --path $parent --profile package --no-git`, String)
+            end
+            @test occursin("created successfully", out)
+            path = joinpath(parent, "ProfPkg")
+            @test isdir(joinpath(path, "test"))
+            @test !isdir(joinpath(path, "docs"))
+            @test !isdir(joinpath(path, "benchmarks"))
+            @test !isdir(joinpath(path, "app"))
+        end
+    end
+
+    @testset "CLI: --env" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                          "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new EnvProbe --path $parent --env test --env docs --no-git`, String)
+            end
+            @test occursin("created successfully", out)
+            path = joinpath(parent, "EnvProbe")
+            @test isdir(joinpath(path, "test"))
+            @test isdir(joinpath(path, "docs"))
+            @test !isdir(joinpath(path, "benchmarks"))
+            @test !isdir(joinpath(path, "app"))
+        end
+    end
+
+    @testset "CLI: --env overrides --profile" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                          "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new OverProbe --path $parent --profile full --env test --no-git`, String)
+            end
+            @test occursin("created successfully", out)
+            path = joinpath(parent, "OverProbe")
+            @test isdir(joinpath(path, "test"))
+            @test !isdir(joinpath(path, "docs"))
+            @test !isdir(joinpath(path, "benchmarks"))
+            @test !isdir(joinpath(path, "app"))
+        end
+    end
+
+    @testset "CLI: --no-app with --profile" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                          "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new NoAppProf --path $parent --profile full --no-app --no-git`, String)
+            end
+            @test occursin("created successfully", out)
+            path = joinpath(parent, "NoAppProf")
+            @test isdir(joinpath(path, "test"))
+            @test isdir(joinpath(path, "docs"))
+            @test isdir(joinpath(path, "benchmarks"))
+            @test !isdir(joinpath(path, "app"))
+            proj = TOML.parsefile(joinpath(path, "Project.toml"))
+            @test "test" in proj["workspace"]["projects"]
+            @test !("app" in proj["workspace"]["projects"])
+        end
+    end
+
+    @testset "CLI: unknown --profile/--env" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        for (bad_arg, proj_name) in (("--profile", "BadProf"),
+                                      ("--env",     "BadEnv"))
+            mktempdir() do parent
+                proc = withenv("JULIA_LOAD_PATH" => nothing,
+                               "JULIA_PROJECT" => nothing) do
+                    run(pipeline(
+                        `$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new $proj_name --path $parent $bad_arg bogus`;
+                        stdout=devnull, stderr=devnull); wait=false)
+                end
+                wait(proc)
+                @test !success(proc)
+                @test !isdir(joinpath(parent, proj_name))
+            end
+        end
     end
 
     @testset "CLI --version disambiguation" begin
@@ -151,7 +337,6 @@ using JuliaProjectBootstrap: parse_new_args
 
             @test (filemode(joinpath(path, "bin", "thermocalc")) & 0o111) != 0
 
-            # GitHub Actions workflow (0.5.0-b)
             ci = read(joinpath(path, ".github", "workflows", "ci.yml"), String)
             @test occursin("julia-actions/setup-julia", ci)
             @test occursin("'1.13'", ci)
@@ -193,7 +378,6 @@ using JuliaProjectBootstrap: parse_new_args
             @test bench_project["deps"]["BenchmarkTools"] == "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
             @test bench_project["deps"]["ThermoCalc"] == string(spec.uuid)
 
-            # app/Project.toml (0.6.0)
             app_project = TOML.parsefile(joinpath(path, "app", "Project.toml"))
             @test app_project["name"] == "ThermoCalcCLI"
             @test haskey(app_project, "uuid")
@@ -204,7 +388,6 @@ using JuliaProjectBootstrap: parse_new_args
             @test haskey(app_project, "apps")
             @test haskey(app_project["apps"], "thermocalc")
 
-            # app/src/ThermoCalcCLI.jl (0.6.0)
             cli_source = read(joinpath(path, "app", "src", "ThermoCalcCLI.jl"), String)
             @test occursin("module ThermoCalcCLI", cli_source)
             @test occursin("using ThermoCalc", cli_source)
@@ -260,10 +443,6 @@ using JuliaProjectBootstrap: parse_new_args
             )
             @test occursin("Hello from ThermoCalc!", greet_out)
 
-            # `bin/<name>` activates `app/`, and `using ThermoCalc` inside the
-            # CLI is resolved via `[sources].path = ".."` — that requires the
-            # root `Manifest.toml`. Instantiate first, matching the documented
-            # user workflow (Quick start → Pkg.instantiate() → ./bin/<name>).
             withenv(
                 "JULIA_LOAD_PATH" => nothing,
                 "JULIA_PROJECT" => nothing,
@@ -285,6 +464,84 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    @testset "Integration: profile package" begin
+        mktempdir() do parent
+            spec = ProjectSpec("PkgProf"; parent=parent, profile=:package,
+                               initialize_git=false)
+            path = create_project(spec)
+            @test isdir(joinpath(path, "src"))
+            @test isdir(joinpath(path, "test"))
+            @test !isdir(joinpath(path, "docs"))
+            @test !isdir(joinpath(path, "benchmarks"))
+            @test !isdir(joinpath(path, "app"))
+            @test isfile(joinpath(path, "bin", "pkgprof"))
+            @test verify_project(spec)
+            proj = TOML.parsefile(joinpath(path, "Project.toml"))
+            @test proj["workspace"]["projects"] == ["test"]
+            bin = read(joinpath(path, "bin", "pkgprof"), String)
+            @test occursin("Pkg.activate(joinpath(@__DIR__, \"..\"))", bin)
+            @test occursin("using PkgProf", bin)
+        end
+    end
+
+    @testset "Integration: profile scientific" begin
+        mktempdir() do parent
+            spec = ProjectSpec("SciProf"; parent=parent, profile=:scientific,
+                               initialize_git=false)
+            path = create_project(spec)
+            @test isdir(joinpath(path, "test"))
+            @test isdir(joinpath(path, "docs"))
+            @test isdir(joinpath(path, "benchmarks"))
+            @test !isdir(joinpath(path, "app"))
+            @test verify_project(spec)
+            proj = TOML.parsefile(joinpath(path, "Project.toml"))
+            @test proj["workspace"]["projects"] == ["test", "docs", "benchmarks"]
+            bin = read(joinpath(path, "bin", "sciprof"), String)
+            @test occursin("Pkg.activate(joinpath(@__DIR__, \"..\"))", bin)
+            @test !occursin("using SciProfCLI", bin)
+        end
+    end
+
+    @testset "Integration: profile cli" begin
+        mktempdir() do parent
+            spec = ProjectSpec("CliProf"; parent=parent, profile=:cli,
+                               initialize_git=false)
+            path = create_project(spec)
+            @test isdir(joinpath(path, "test"))
+            @test isdir(joinpath(path, "app"))
+            @test isfile(joinpath(path, "app", "src", "CliProfCLI.jl"))
+            @test !isdir(joinpath(path, "docs"))
+            @test !isdir(joinpath(path, "benchmarks"))
+            @test verify_project(spec)
+            proj = TOML.parsefile(joinpath(path, "Project.toml"))
+            @test proj["workspace"]["projects"] == ["test", "app"]
+            bin = read(joinpath(path, "bin", "cliprof"), String)
+            @test occursin("Pkg.activate(joinpath(@__DIR__, \"..\", \"app\"))", bin)
+            @test occursin("using CliProfCLI", bin)
+        end
+    end
+
+    @testset "Integration: profile matrix" begin
+        profiles = (
+            (:full,       Set([:test, :docs, :benchmarks, :app])),
+            (:package,    Set([:test])),
+            (:scientific, Set([:test, :docs, :benchmarks])),
+            (:cli,        Set([:test, :app])),
+        )
+        for (profile, expected) in profiles
+            mktempdir() do parent
+                spec = ProjectSpec("Mat$(profile)"; parent=parent, profile=profile,
+                                   initialize_git=false)
+                path = create_project(spec)
+                @test spec.environments == expected
+                @test verify_project(spec)
+                for env in (:test, :docs, :benchmarks, :app)
+                    @test isdir(joinpath(path, String(env))) == (env in expected)
+                end
+            end
+        end
+    end
+
     @testset "verify_project: workspace structure" begin
         mktempdir() do parent
             spec = ProjectSpec("WsProbe"; parent=parent)
@@ -293,36 +550,119 @@ using JuliaProjectBootstrap: parse_new_args
             proj_path = joinpath(spec.destination, "Project.toml")
             original = read(proj_path, String)
 
-            # 1. Missing "projects" key — verify_project must fail with a
-            #    clear message (not a raw KeyError).
             project = TOML.parsefile(proj_path)
             delete!(project["workspace"], "projects")
             open(proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # 2. "projects" is a string (wrong type).
             write(proj_path, original)
             project = TOML.parsefile(proj_path)
             project["workspace"]["projects"] = "test"
             open(proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # 3. "projects" is a mixed-type array (valid TOML, wrong for us).
-            #    Written via raw text replacement because TOML.print may
-            #    reject heterogeneous arrays; the array text emitted by
-            #    TOML.print for Vector{String} is matched verbatim.
             write(proj_path, replace(original,
                 "[\"test\", \"docs\", \"benchmarks\", \"app\"]" => "[\"test\", 123]"))
             @test_throws ErrorException verify_project(spec)
 
-            # 4. Root [deps] is a string (rather than a table).
             write(proj_path, original)
             project = TOML.parsefile(proj_path)
             project["deps"] = "invalid"
             open(proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # 5. Restore — verify_project passes again.
+            write(proj_path, original)
+            @test verify_project(spec)
+        end
+    end
+
+    # 0.7.0 (audit 4.4): the root Project.toml is validated with explicit
+    # `haskey` + type checks. A corrupted file must yield a clear
+    # "missing required key" / "must be a string" error instead of a raw
+    # `KeyError` / `MethodError`.
+    @testset "verify_project: root Project.toml structure" begin
+        mktempdir() do parent
+            spec = ProjectSpec("RootProbe"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            proj_path = joinpath(path, "Project.toml")
+            original = read(proj_path, String)
+
+            # 1. missing "name"
+            project = TOML.parsefile(proj_path)
+            delete!(project, "name")
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("missing required key \"name\"", err.msg)
+
+            # 2. missing "uuid"
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            delete!(project, "uuid")
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("missing required key \"uuid\"", err.msg)
+
+            # 3. missing "version"
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            delete!(project, "version")
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("missing required key \"version\"", err.msg)
+
+            # 4. wrong type for "name" (Int instead of String)
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["name"] = 42
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("must be a string", err.msg)
+
+            # 5. Restore — passes.
+            write(proj_path, original)
+            @test verify_project(spec)
+        end
+    end
+
+    # 0.7.0 (audit 4.5): `[workspace].projects` is validated for
+    # duplicates, absolute paths and `..` components — previously only
+    # membership (present/absent per environment) was checked.
+    @testset "verify_project: workspace duplicates" begin
+        mktempdir() do parent
+            spec = ProjectSpec("WsDupProbe"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            proj_path = joinpath(path, "Project.toml")
+            original = read(proj_path, String)
+
+            # 1. Duplicate entries.
+            write(proj_path, replace(original,
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" =>
+                "[\"test\", \"test\", \"docs\", \"benchmarks\"]"))
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("duplicate", err.msg)
+
+            # 2. Absolute path.
+            write(proj_path, replace(original,
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" =>
+                "[\"test\", \"/etc\"]"))
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("absolute path", err.msg)
+
+            # 3. ".." component.
+            write(proj_path, replace(original,
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" =>
+                "[\"test\", \"../evil\"]"))
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("\"..\"", err.msg)
+
+            # 4. Restore — passes.
             write(proj_path, original)
             @test verify_project(spec)
         end
@@ -337,43 +677,102 @@ using JuliaProjectBootstrap: parse_new_args
             app_proj_path = joinpath(spec.destination, "app", "Project.toml")
             original = read(app_proj_path, String)
 
-            # 1. [apps] section missing.
             project = TOML.parsefile(app_proj_path)
             delete!(project, "apps")
             open(app_proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # 2. [apps] present but without the CLI command key.
             write(app_proj_path, original)
             project = TOML.parsefile(app_proj_path)
             project["apps"] = Dict{String,Any}()
             open(app_proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # 3. [sources] missing the parent-package entry.
             write(app_proj_path, original)
             project = TOML.parsefile(app_proj_path)
             delete!(project["sources"], spec.name)
             open(app_proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # 4. `name` does not match "<Name>CLI".
             write(app_proj_path, original)
             project = TOML.parsefile(app_proj_path)
             project["name"] = "WrongName"
             open(app_proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # 5. [apps].<command> is a string, not a table.
             write(app_proj_path, original)
             project = TOML.parsefile(app_proj_path)
             project["apps"][lowercase(spec.name)] = "invalid"
             open(app_proj_path, "w") do io; TOML.print(io, project); end
             @test_throws ErrorException verify_project(spec)
 
-            # Restore — passes.
             write(app_proj_path, original)
             @test verify_project(spec)
+        end
+    end
+
+    @testset "verify_project: dependency structure" begin
+        mktempdir() do parent
+            spec = ProjectSpec("DepProbe"; parent=parent)
+            create_project(spec)
+
+            proj_path = joinpath(spec.destination, "test", "Project.toml")
+            original = read(proj_path, String)
+
+            project = TOML.parsefile(proj_path)
+            project["sources"][spec.name] = "invalid"
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["sources"][spec.name] = Dict{String,Any}()
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["deps"] = "invalid"
+            open(proj_path, "w") do io; TOML.print(io, project); end
+            @test_throws ErrorException verify_project(spec)
+
+            write(proj_path, original)
+            @test verify_project(spec)
+        end
+    end
+
+    @testset "verify_project: unexpected env" begin
+        mktempdir() do parent
+            spec = ProjectSpec("UnexpProbe"; parent=parent, profile=:package,
+                               initialize_git=false)
+            path = create_project(spec)
+            @test verify_project(spec)
+
+            mkpath(joinpath(path, "docs"))
+            @test_throws ErrorException verify_project(spec)
+            rm(joinpath(path, "docs"); recursive=true)
+            @test verify_project(spec)
+
+            mkpath(joinpath(path, "app"))
+            @test_throws ErrorException verify_project(spec)
+        end
+    end
+
+    @testset "verify_project: missing env" begin
+        mktempdir() do parent
+            spec = ProjectSpec("MissProbe"; parent=parent, profile=:full,
+                               initialize_git=false)
+            path = create_project(spec)
+            rm(joinpath(path, "docs"); recursive=true)
+            @test_throws ErrorException verify_project(spec)
+        end
+
+        mktempdir() do parent
+            spec = ProjectSpec("MissAppProbe"; parent=parent, profile=:full,
+                               initialize_git=false)
+            path = create_project(spec)
+            rm(joinpath(path, "app"); recursive=true)
+            @test_throws ErrorException verify_project(spec)
         end
     end
 
@@ -407,9 +806,6 @@ using JuliaProjectBootstrap: parse_new_args
             spec = ProjectSpec("EnvProbe"; parent=parent)
             create_project(spec)
 
-            # One workspace, one instantiate, then switch between members.
-            # This replaces two separate mktempdir + Pkg.instantiate cycles
-            # with one, cutting ~5 s per run.
             code = """
             using Pkg
             Pkg.instantiate()
@@ -503,48 +899,10 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    @testset "verify_project: dependency structure" begin
-        mktempdir() do parent
-            spec = ProjectSpec("DepProbe"; parent=parent)
-            create_project(spec)
-
-            proj_path = joinpath(spec.destination, "test", "Project.toml")
-            original = read(proj_path, String)
-
-            # 1. [sources] entry is a string instead of a table.
-            #    Modify via TOML.parsefile + TOML.print — robust against
-            #    TOML.jl output formatting differences (nested `[sources.X]`
-            #    vs inline `{path = ".."}`).
-            project = TOML.parsefile(proj_path)
-            project["sources"][spec.name] = "invalid"
-            open(proj_path, "w") do io; TOML.print(io, project); end
-            @test_throws ErrorException verify_project(spec)
-
-            # 2. [sources] entry missing "path" key (empty table).
-            write(proj_path, original)
-            project = TOML.parsefile(proj_path)
-            project["sources"][spec.name] = Dict{String,Any}()
-            open(proj_path, "w") do io; TOML.print(io, project); end
-            @test_throws ErrorException verify_project(spec)
-
-            # 3. [deps] replaced with a string.
-            write(proj_path, original)
-            project = TOML.parsefile(proj_path)
-            project["deps"] = "invalid"
-            open(proj_path, "w") do io; TOML.print(io, project); end
-            @test_throws ErrorException verify_project(spec)
-
-            # 4. Restore — passes.
-            write(proj_path, original)
-            @test verify_project(spec)
-        end
-    end
-
     @testset "Git init policy" begin
         if Sys.which("git") === nothing
             @info "git not found in PATH; skipping Git init policy tests"
         else
-            # 1. Default in a clean tempdir → creates .git
             mktempdir() do parent
                 spec = ProjectSpec("GitProbe"; parent=parent)
                 path = create_project(spec)
@@ -552,7 +910,6 @@ using JuliaProjectBootstrap: parse_new_args
                 @test isdir(joinpath(path, ".git"))
             end
 
-            # 2. initialize_git=false → no .git
             mktempdir() do parent
                 spec = ProjectSpec("GitProbe"; parent=parent, initialize_git=false)
                 path = create_project(spec)
@@ -560,22 +917,17 @@ using JuliaProjectBootstrap: parse_new_args
                 @test !isdir(joinpath(path, ".git"))
             end
 
-            # 3. Inside existing worktree → skips init (no nested .git)
             mktempdir() do parent
                 run(Cmd(["git", "init", "-q", parent]))
                 spec = ProjectSpec("GitProbe"; parent=parent)
                 path = create_project(spec)
-                @test !isdir(joinpath(path, ".git"))   # no nested repo
-                @test isdir(joinpath(parent, ".git"))  # parent's repo untouched
+                @test !isdir(joinpath(path, ".git"))
+                @test isdir(joinpath(parent, ".git"))
             end
         end
     end
 
     @testset "Git init policy: git not on PATH" begin
-        # `Sys.which("git")` reads ENV["PATH"] on every call (no caching).
-        # With PATH pointing at an empty directory, `git` is invisible to
-        # `create_project`, which must emit `@warn "git not found in PATH"`
-        # and still produce a complete project without `.git/`.
         mktempdir() do emptybin
             withenv("PATH" => emptybin) do
                 mktempdir() do parent
@@ -594,12 +946,6 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- App: `julia -m <Name>CLI` runs the `@main` entry point -----
-    # Spans the full chain: `[apps]` registration in `app/Project.toml`,
-    # `@main` in `app/src/<Name>CLI.jl`, and `[sources].path = ".."` that
-    # resolves the parent package. Requires the workspace to be
-    # instantiated first (`Pkg.instantiate()` on the root) so that
-    # `using <Name>` inside the CLI resolves through `[sources]`.
     @testset "App: run end-to-end" begin
         mktempdir() do parent
             spec = ProjectSpec("AppRunProbe"; parent=parent,
@@ -618,7 +964,6 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- App: `bin/<name>` fallback delegates to the same `@main` -----
     @testset "App: bin fallback" begin
         mktempdir() do parent
             spec = ProjectSpec("AppBinProbe"; parent=parent,
@@ -638,14 +983,14 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- App: `bin/<name>` without `app/` uses the library directly -----
-    # With `initialize_app=false` the bin script activates the root project
-    # and calls the library, no `[sources]` resolution is needed — so no
-    # `Pkg.instantiate()` step is required here.
+    # 0.7.0: `:scientific` profile is the direct replacement for the
+    # 0.6.0 `initialize_app=false` (test+docs+benchmarks, no app). The
+    # bin script activates the root project and calls the library, so
+    # `Pkg.instantiate()` is not required here.
     @testset "App: bin fallback (no app)" begin
         mktempdir() do parent
             spec = ProjectSpec("BinNoAppProbe"; parent=parent,
-                initialize_git=false, initialize_app=false)
+                initialize_git=false, profile=:scientific)
             path = create_project(spec)
 
             @test !isdir(joinpath(path, "app"))
@@ -659,11 +1004,12 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- App: `initialize_app=false` produces no app/ and no "app" in workspace -----
+    # 0.7.0: `:scientific` profile is the API analogue of CLI `--no-app`
+    # (a `:full` project minus the `:app` environment).
     @testset "App: --no-app" begin
         mktempdir() do parent
             spec = ProjectSpec("NoAppProbe"; parent=parent,
-                initialize_git=false, initialize_app=false)
+                initialize_git=false, profile=:scientific)
             path = create_project(spec)
             @test !isdir(joinpath(path, "app"))
             proj = TOML.parsefile(joinpath(path, "Project.toml"))
@@ -671,7 +1017,6 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- CLI end-to-end: `--no-git` must reach `create_project` -----
     @testset "CLI --no-git end-to-end" begin
         if Sys.which("git") === nothing
             @info "git not found in PATH; skipping CLI --no-git end-to-end"
@@ -690,7 +1035,6 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- CLI end-to-end: `--no-app` must reach `create_project` -----
     @testset "CLI --no-app end-to-end" begin
         cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
 
@@ -705,7 +1049,6 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
-    # ----- CLI --dry-run: preview must reflect actual git/app outcome -----
     @testset "CLI --dry-run output" begin
         cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
 
@@ -721,6 +1064,9 @@ using JuliaProjectBootstrap: parse_new_args
             @test occursin("initialize (app/)", out)
             @test occursin("src/DryProbe.jl", out)
             @test occursin("bin/dryprobe", out)  # lowercase
+            # 0.7.0: preview includes profile and envs
+            @test occursin("profile: full", out)
+            @test occursin("envs:    test, docs, benchmarks, app", out)
             @test !ispath(joinpath(parent, "DryProbe"))
         end
 
@@ -731,6 +1077,9 @@ using JuliaProjectBootstrap: parse_new_args
             end
             @test occursin("skip (--no-git)", out)
             @test occursin("skip (--no-app)", out)
+            @test occursin("profile: full", out)
+            @test occursin("envs:    test, docs, benchmarks", out)
         end
     end
+
 end

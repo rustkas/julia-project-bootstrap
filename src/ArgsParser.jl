@@ -1,10 +1,24 @@
 # Argument parser for the `new` command.
-# Returns a NamedTuple (name, parent, version, dry_run, no_git, no_app).
+# Returns a NamedTuple:
+#   (name, parent, version, dry_run, no_git, no_app, profile, envs)
+#
+# Field notes:
+#   `profile::Symbol`                    — preset from `--profile`
+#                                          (default `:full`)
+#   `envs::Union{Nothing,Vector{Symbol}}` — explicit environments from
+#                                          repeatable `--env` (default
+#                                          `nothing`)
+#
 # Throws ArgumentError if arguments are invalid.
 #
 # Since 0.4.2: duplicate options are rejected (e.g. `--path a --path b`).
 # Since 0.5.0: `--no-git` opts out of automatic `git init`.
 # Since 0.6.0: `--no-app` opts out of the `app/` subproject (CLI).
+# Since 0.7.0: `--profile` selects a preset; `--env` (repeatable) overrides
+#              the set of environments. The parser returns raw flags;
+#              resolving `profile` / `envs` / `no_app` into a final
+#              `Set{Symbol}` is the caller's responsibility (see
+#              `JuliaProjectBootstrapCLI.@main`).
 
 function parse_new_args(args::AbstractVector{<:AbstractString})
     name = nothing
@@ -13,6 +27,8 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
     dry_run = false
     no_git = false
     no_app = false
+    profile = :full
+    envs = Symbol[]
     seen = Set{String}()
 
     i = 1
@@ -40,6 +56,25 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
             catch
                 throw(ArgumentError("Invalid version: $(args[i]) (expected semver like 0.1.0)"))
             end
+        elseif arg == "--profile"
+            arg in seen && throw(ArgumentError("Duplicate option: $arg"))
+            push!(seen, arg)
+            i += 1
+            i <= length(args) ||
+                throw(ArgumentError("--profile requires a value"))
+            startswith(args[i], "-") &&
+                throw(ArgumentError("--profile requires a name, got: $(args[i])"))
+            profile = Symbol(args[i])
+            validate_profile(profile)
+        elseif arg == "--env"
+            # Repeatable: each `--env <name>` appends to the list.
+            # `--env` is deliberately NOT added to `seen`.
+            i += 1
+            i <= length(args) ||
+                throw(ArgumentError("--env requires a value"))
+            startswith(args[i], "-") &&
+                throw(ArgumentError("--env requires a name, got: $(args[i])"))
+            push!(envs, Symbol(args[i]))
         elseif arg == "--dry-run"
             arg in seen && throw(ArgumentError("Duplicate option: $arg"))
             push!(seen, arg)
@@ -64,5 +99,18 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
 
     name === nothing &&
         throw(ArgumentError("Project name required"))
-    return (; name, parent, version, dry_run, no_git, no_app)
+
+    # Validate explicit `--env` values before returning. This runs even
+    # when `--no-app` is set: `--no-app` subtracts `:app` from the
+    # resolved set later (in the CLI), but the user's `--env` selection
+    # must still be a valid environment set on its own. Deduplicate in
+    # place so the returned vector reflects the caller's intent without
+    # silent reordering.
+    if !isempty(envs)
+        validate_environments(Set(envs))
+        unique!(envs)
+    end
+
+    return (; name, parent, version, dry_run, no_git, no_app, profile,
+              envs = isempty(envs) ? nothing : envs)
 end
