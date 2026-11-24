@@ -668,6 +668,54 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 0.7.1: [workspace].projects must contain exactly the expected
+    # environments, in canonical VALID_ENVIRONMENTS order.
+    @testset "verify_project: workspace exact membership and order" begin
+        mktempdir() do parent
+            spec = ProjectSpec("WsExactProbe"; parent=parent,
+                initialize_git=false)
+            create_project(spec)
+
+            proj_path = joinpath(spec.destination, "Project.toml")
+            original = read(proj_path, String)
+
+            # 1. Unexpected workspace entry.
+            project = TOML.parsefile(proj_path)
+            push!(project["workspace"]["projects"], "unexpected")
+            open(proj_path, "w") do io
+                TOML.print(io, project)
+            end
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("workspace", lowercase(err.msg))
+
+            # 2. Non-canonical order.
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            project["workspace"]["projects"] =
+                ["docs", "test", "benchmarks", "app"]
+            open(proj_path, "w") do io
+                TOML.print(io, project)
+            end
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("order", lowercase(err.msg))
+
+            # 3. Missing expected workspace entry.
+            write(proj_path, original)
+            project = TOML.parsefile(proj_path)
+            pop!(project["workspace"]["projects"])
+            open(proj_path, "w") do io
+                TOML.print(io, project)
+            end
+            @test_throws ErrorException verify_project(spec)
+
+            # 4. Restore canonical workspace — passes.
+            write(proj_path, original)
+            @test verify_project(spec)
+        end
+    end
+
     @testset "verify_project: app structure" begin
         mktempdir() do parent
             spec = ProjectSpec("AppStructProbe"; parent=parent,

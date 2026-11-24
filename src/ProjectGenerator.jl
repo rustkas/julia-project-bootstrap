@@ -44,9 +44,9 @@ function create_project(spec::ProjectSpec)
     envs = spec.environments
     mkdir(destination)
     try
-        src_dir  = joinpath(destination, "src")
-        bin_dir  = joinpath(destination, "bin")
-        gh_dir   = joinpath(destination, ".github", "workflows")
+        src_dir = joinpath(destination, "src")
+        bin_dir = joinpath(destination, "bin")
+        gh_dir = joinpath(destination, ".github", "workflows")
 
         mkpath(src_dir)
         mkpath(bin_dir)
@@ -169,7 +169,7 @@ function verify_project(spec::ProjectSpec)
     end
     if :docs in envs
         for f in ["docs/Project.toml", "docs/make.jl",
-                  "docs/src/index.md", "docs/src/api.md"]
+            "docs/src/index.md", "docs/src/api.md"]
             isfile(joinpath(destination, f)) || error("Missing expected file: $f")
         end
     end
@@ -264,6 +264,24 @@ function verify_project(spec::ProjectSpec)
                 error("[workspace] must not include \"$name\" ($env not in environments)")
         end
     end
+    # Exact workspace membership and canonical order.
+    expected_projects = [
+        String(env) for env in VALID_ENVIRONMENTS if env in envs
+    ]
+
+    if ws != expected_projects
+        if sort(ws) == sort(expected_projects)
+            error(
+                "[workspace].projects order mismatch: " *
+                    "expected $(repr(expected_projects)), got $(repr(ws))"
+            )
+        else
+            error(
+                "[workspace].projects mismatch: " *
+                    "expected $(repr(expected_projects)), got $(repr(ws))"
+            )
+        end
+    end
 
     # 7. No legacy sections.
     haskey(project, "extras") && error("Legacy section [extras] found")
@@ -320,8 +338,8 @@ function verify_project(spec::ProjectSpec)
 
     # 12. app/ subproject — only if `:app in envs`.
     if :app in envs
-        app_dir        = joinpath(destination, "app")
-        app_project    = joinpath(app_dir, "Project.toml")
+        app_dir = joinpath(destination, "app")
+        app_project = joinpath(app_dir, "Project.toml")
         app_cli_source = joinpath(app_dir, "src", "$(spec.name)CLI.jl")
 
         app_proj = TOML.parsefile(app_project)
