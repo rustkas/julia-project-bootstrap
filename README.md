@@ -1,10 +1,8 @@
-# README.md (v0.7.1)
-
 # JuliaProjectBootstrap.jl
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.7.1** — see [Release notes](#release-notes) for details.
+**Latest release: v0.8.0** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia projects that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -438,7 +436,7 @@ Exported symbols:
 | Symbol                                                                            | Purpose                                                       |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `ProjectSpec(name; parent, version, uuid, initialize_git, profile, environments)` | Describe a project to create                                  |
-| `PROFILES::Dict{Symbol,Set{Symbol}}`                                              | Read-only registry of named profiles                          |
+| `PROFILES::ProfileRegistry`                                                       | Read-only registry of named profiles                          |
 | `validate_name(name)`                                                             | Return `true` or throw `ArgumentError`                        |
 | `validate_destination(path)`                                                      | Check that the destination can be created                     |
 | `validate_profile(profile::Symbol)`                                               | Return `true` or throw `ArgumentError` for an unknown profile |
@@ -447,6 +445,11 @@ Exported symbols:
 | `verify_project(spec)`                                                            | Structurally check an existing project for consistency        |
 | `parse_new_args(args)`                                                            | Parse `new` arguments; throws `ArgumentError` on bad input    |
 | `version()`                                                                       | Return the library version                                    |
+
+`PROFILES[:name]` returns a **fresh** `Set{Symbol}` on every access, so
+mutating the result does not affect the registry. Reassigning
+(`PROFILES[:name] = ...`) or deleting (`delete!(PROFILES, :name)`) an
+entry raises `MethodError`.
 
 `ProjectSpec(profile=:package)` / `ProjectSpec(environments=Set([:test]))`
 skip the `docs/`, `benchmarks/`, and `app/` subprojects; the resulting
@@ -458,7 +461,7 @@ them.
 > `profile`, `environments`. The 0.6.0 six-argument positional
 > constructor `ProjectSpec(name, dest, version, uuid, init_git,
 init_app)` raises `MethodError`. The keyword form is the
-> recommended API and has been stable across 0.5.0 → 0.7.1 except for
+> recommended API and has been stable across 0.5.0 → 0.8.0 except for
 > the added `profile` / `environments` kwargs.
 
 ## Development
@@ -471,13 +474,23 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (362 tests) covers:
+The default test suite (380 tests) covers:
 
 - Name and destination validation.
 - Profile and environment validation (`validate_profile`,
   `validate_environments`, the `PROFILES` registry).
+- `PROFILES: mutation-resistant registry`: `PROFILES[:k]` returns a
+  fresh `Set{Symbol}` on every access; `push!(PROFILES[:k], ...)`
+  mutates only that copy; `PROFILES[:k] = ...` and
+  `delete!(PROFILES, :k)` raise `MethodError`; iteration yields
+  `Pair{Symbol,Set{Symbol}}`.
 - `ProjectSpec` construction — profile presets, `environments`
   override, rejection of unknown profiles and invalid sets.
+- `ProjectSpec: no aliasing to PROFILES / caller set`: mutating
+  `spec.environments` does not leak into `PROFILES` or into the
+  caller-provided `Set`. (`ProjectSpec.environments` remains a mutable
+  `Set{Symbol}` — full immutability is deferred to a later breaking
+  release.)
 - CLI argument parsing — rejection of flag-like values for
   `--path`/`--version`/`--profile`/`--env`, rejection of duplicate
   options (including `--no-git --no-git` and `--no-app --no-app`),
@@ -538,14 +551,14 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **362** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **364** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **364** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **366** | +4                                                                   |
+| default                                     | **380** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **382** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **382** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **384** | +4                                                                   |
 
 > The counts assume `git` is on `PATH`. Without `git`, `Git init policy`
 > (six checks) and `CLI --no-git end-to-end` (three checks) are skipped,
-> giving **353 / 355 / 355 / 357**.
+> giving **371 / 373 / 373 / 375**.
 
 ```bash
 # Documentation build
@@ -591,7 +604,7 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.7.1 "Exact workspace membership and order" --test
+julia release.jl 0.8.0 "Immutable registries and aliasing contract" --test
 ```
 
 The script:
@@ -636,6 +649,7 @@ The script does **not** create git commits or tags — those remain manual.
 
 | Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.8.0** | `PROFILES` is now a read-only `ProfileRegistry`: `getindex` returns a fresh `Set{Symbol}`, iteration yields `Pair{Symbol,Set{Symbol}}`, `setindex!` / `delete!` raise `MethodError`. `RESERVED_NAMES` is now an immutable tuple. `ProjectSpec.environments` remains a mutable `Set{Symbol}` (documented as read-only; full immutability is deferred to a later breaking release) — mutating it does not leak into `PROFILES` or caller-provided sets, pinned by regression tests. Test suite extended from 362 to 380.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **0.7.1** | `verify_project` hardening: `[workspace].projects` is now checked for **exact membership** (no unknown extra entries) and **canonical order** (`test, docs, benchmarks, app`, filtered by `spec.environments`). All previously added checks — duplicates, absolute paths, `..` components, per-environment presence/absence — are kept as pre-checks with their own error messages. A set-equal-but-misordered workspace yields an `order mismatch` error; any other deviation yields a general `mismatch` error. Test suite extended from 356 to 362.                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **0.7.0** | Project profiles: `:full` (default, identical to 0.6.0), `:package` (test only), `:scientific` (test+docs+benchmarks), `:cli` (test+app). CLI flags `--profile` and repeatable `--env`; `--no-app` becomes a subtractor over the resolved set. `ProjectSpec` gains `profile::Symbol` and `environments::Set{Symbol}`; `initialize_app` is removed (**breaking:** the 6-argument positional constructor `ProjectSpec(name, dest, version, uuid, init_git, init_app)` now raises `MethodError`). `create_project` and `verify_project` are gated per environment: `test/`, `docs/`, `benchmarks/`, `app/` are present iff their environment is in `spec.environments`, and absent otherwise. `verify_project` hardening: explicit `haskey`+type checks for root `Project.toml` (`name`/`uuid`/`version`) so corrupted files yield "missing required key" instead of `KeyError`; `[workspace].projects` validated for duplicates, absolute paths, and `..` components. Test suite extended from 206 to 356. |
 | **0.6.0** | Application support: separate `app/` subproject (`app/Project.toml` with `name`/`uuid`/`version`, `[deps]`/`[sources]`/`[apps]`, and `app/src/<Name>CLI.jl` with `@main`). `ProjectSpec` gains `initialize_app::Bool = true`. CLI `--no-app` opts out. `bin/<name>` delegates to `<Name>CLI.main` when `app/` is present. `verify_project` structurally validates `app/Project.toml` and checks that the CLI source file exists; the `@main` entry point is exercised by the end-to-end test. `.gitignore` now covers `app/Manifest.toml`.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -734,6 +748,19 @@ For example, a `:full` project must have exactly
 `["test", "docs", "benchmarks", "app"]`; a `:scientific` project must
 have exactly `["test", "docs", "benchmarks"]`.
 
+### `PROFILES` cannot be mutated
+
+Since 0.8.0 `PROFILES` is a read-only `ProfileRegistry`:
+
+- `PROFILES[:name]` returns a fresh `Set{Symbol}` on every access —
+  mutating it is a no-op for the registry.
+- `PROFILES[:name] = ...` raises `MethodError`.
+- `delete!(PROFILES, :name)` raises `MethodError`.
+
+If you need a custom environment set, use
+`ProjectSpec("X"; parent=p, environments=Set([...]))` or CLI
+`--env test --env docs` — do **not** try to mutate `PROFILES`.
+
 ### `verify_project` fails after manual edits
 
 `verify_project` is strict by design. It performs **structural**
@@ -804,6 +831,7 @@ subprocess and/or run `Pkg.instantiate()`).
 | **0.6.0** ✅ | Application support: `app/` subproject, Julia Apps (`[apps]`, `@main`), `--no-app`                                                          |
 | **0.7.0** ✅ | Project profiles (`full`/`package`/`scientific`/`cli`), `--profile` / `--env`, per-environment generation and verification                  |
 | **0.7.1** ✅ | `verify_project`: exact `[workspace].projects` membership + canonical order                                                                 |
+| **0.8.0** ✅ | `PROFILES` as read-only `ProfileRegistry`; `RESERVED_NAMES` as immutable tuple; aliasing regression tests                                   |
 | 1.0.0        | Full scientific and engineering project generator (custom templates, `experiments/`/`data/`/`results/` in `:scientific`, cross-platform CI) |
 
 ## License
