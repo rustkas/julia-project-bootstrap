@@ -52,6 +52,44 @@ using JuliaProjectBootstrap: parse_new_args
         @test PROFILES[:cli] == Set([:test, :app])
     end
 
+    # 0.8.0: PROFILES is mutation-resistant; iterate/pairs follow Dict
+    # semantics (Pair{Symbol,Set{Symbol}}), not NamedTuple (bare values).
+    @testset "PROFILES: mutation-resistant registry" begin
+        # getindex returns a fresh Set each time
+        a = PROFILES[:package]
+        b = PROFILES[:package]
+        @test a == b
+        @test a !== b
+        push!(a, :docs)
+        @test PROFILES[:package] == Set([:test])
+
+        # registry itself cannot be mutated
+        @test_throws MethodError (PROFILES[:package] = Set([:test, :app]))
+        @test_throws MethodError delete!(PROFILES, :full)
+
+        # Dict-style iteration
+        entries = collect(PROFILES)
+        @test length(entries) == 4
+        @test all(p -> p isa Pair{Symbol,Set{Symbol}}, entries)
+        @test Set(first.(entries)) ==
+            Set([:full, :package, :scientific, :cli])
+        for (k, v) in PROFILES
+            push!(v, :docs)  # throwaway copy; registry unaffected
+        end
+        @test PROFILES[:package] == Set([:test])
+        @test PROFILES[:full] == Set([:test, :docs, :benchmarks, :app])
+
+        # haskey / keys / length / get unchanged
+        @test haskey(PROFILES, :full)
+        @test !haskey(PROFILES, :bogus)
+        @test length(PROFILES) == 4
+        @test sort(collect(keys(PROFILES))) ==
+            [:cli, :full, :package, :scientific]
+        @test get(PROFILES, :full, nothing) ==
+            Set([:test, :docs, :benchmarks, :app])
+        @test get(PROFILES, :bogus, nothing) === nothing
+    end
+
     @testset "ProjectSpec" begin
         mktempdir() do parent
             spec = ProjectSpec("ThermoCalc"; parent=parent)
@@ -74,10 +112,10 @@ using JuliaProjectBootstrap: parse_new_args
     @testset "ProjectSpec: profile resolution" begin
         mktempdir() do parent
             for (profile, expected) in (
-                (:full,       Set([:test, :docs, :benchmarks, :app])),
-                (:package,    Set([:test])),
+                (:full, Set([:test, :docs, :benchmarks, :app])),
+                (:package, Set([:test])),
                 (:scientific, Set([:test, :docs, :benchmarks])),
-                (:cli,        Set([:test, :app])),
+                (:cli, Set([:test, :app])),
             )
                 spec = ProjectSpec("Prof$(profile)"; parent=parent, profile=profile)
                 @test spec.profile === profile
@@ -95,7 +133,7 @@ using JuliaProjectBootstrap: parse_new_args
             @test s.profile === :full  # informational only
 
             s = ProjectSpec("Ov2"; parent=parent, profile=:package,
-                            environments=Set([:test, :app]))
+                environments=Set([:test, :app]))
             @test s.profile === :package
             @test s.environments == Set([:test, :app])
 
@@ -106,11 +144,30 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 0.8.0 regression test: mutating spec.environments must not leak into
+    # PROFILES or into the caller's set. This is NOT a fix for ProjectSpec
+    # mutability — it only pins the aliasing contract. Full immutability
+    # of `environments` is deferred to 1.0.0 (breaking type change).
+    @testset "ProjectSpec: no aliasing to PROFILES / caller set" begin
+        mktempdir() do parent
+            spec = ProjectSpec("IsoA"; parent=parent, initialize_git=false)
+            push!(spec.environments, :docs)
+            @test PROFILES[:full] == Set([:test, :docs, :benchmarks, :app])
+
+            caller = Set([:test, :app])
+            spec2 = ProjectSpec("IsoB"; parent=parent,
+                initialize_git=false,
+                environments=caller)
+            push!(spec2.environments, :docs)
+            @test caller == Set([:test, :app])
+        end
+    end
+
     @testset "ProjectSpec: 0.6.0 positional constructor gone" begin
         # 0.7.0 removed `initialize_app`; the 6-arg positional form from
         # 0.6.0 raises MethodError.
         @test_throws MethodError ProjectSpec("X", "/tmp/x", v"0.1.0",
-                                             uuid4(), true, true)
+            uuid4(), true, true)
     end
 
     @testset "CLI argument parsing" begin
@@ -200,7 +257,7 @@ using JuliaProjectBootstrap: parse_new_args
 
         mktempdir() do parent
             out = withenv("JULIA_LOAD_PATH" => nothing,
-                          "JULIA_PROJECT" => nothing) do
+                "JULIA_PROJECT" => nothing) do
                 read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new ProfPkg --path $parent --profile package --no-git`, String)
             end
             @test occursin("created successfully", out)
@@ -217,7 +274,7 @@ using JuliaProjectBootstrap: parse_new_args
 
         mktempdir() do parent
             out = withenv("JULIA_LOAD_PATH" => nothing,
-                          "JULIA_PROJECT" => nothing) do
+                "JULIA_PROJECT" => nothing) do
                 read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new EnvProbe --path $parent --env test --env docs --no-git`, String)
             end
             @test occursin("created successfully", out)
@@ -234,7 +291,7 @@ using JuliaProjectBootstrap: parse_new_args
 
         mktempdir() do parent
             out = withenv("JULIA_LOAD_PATH" => nothing,
-                          "JULIA_PROJECT" => nothing) do
+                "JULIA_PROJECT" => nothing) do
                 read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new OverProbe --path $parent --profile full --env test --no-git`, String)
             end
             @test occursin("created successfully", out)
@@ -251,7 +308,7 @@ using JuliaProjectBootstrap: parse_new_args
 
         mktempdir() do parent
             out = withenv("JULIA_LOAD_PATH" => nothing,
-                          "JULIA_PROJECT" => nothing) do
+                "JULIA_PROJECT" => nothing) do
                 read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new NoAppProf --path $parent --profile full --no-app --no-git`, String)
             end
             @test occursin("created successfully", out)
@@ -270,10 +327,10 @@ using JuliaProjectBootstrap: parse_new_args
         cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
 
         for (bad_arg, proj_name) in (("--profile", "BadProf"),
-                                      ("--env",     "BadEnv"))
+            ("--env", "BadEnv"))
             mktempdir() do parent
                 proc = withenv("JULIA_LOAD_PATH" => nothing,
-                               "JULIA_PROJECT" => nothing) do
+                    "JULIA_PROJECT" => nothing) do
                     run(pipeline(
                         `$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new $proj_name --path $parent $bad_arg bogus`;
                         stdout=devnull, stderr=devnull); wait=false)
@@ -467,7 +524,7 @@ using JuliaProjectBootstrap: parse_new_args
     @testset "Integration: profile package" begin
         mktempdir() do parent
             spec = ProjectSpec("PkgProf"; parent=parent, profile=:package,
-                               initialize_git=false)
+                initialize_git=false)
             path = create_project(spec)
             @test isdir(joinpath(path, "src"))
             @test isdir(joinpath(path, "test"))
@@ -487,7 +544,7 @@ using JuliaProjectBootstrap: parse_new_args
     @testset "Integration: profile scientific" begin
         mktempdir() do parent
             spec = ProjectSpec("SciProf"; parent=parent, profile=:scientific,
-                               initialize_git=false)
+                initialize_git=false)
             path = create_project(spec)
             @test isdir(joinpath(path, "test"))
             @test isdir(joinpath(path, "docs"))
@@ -505,7 +562,7 @@ using JuliaProjectBootstrap: parse_new_args
     @testset "Integration: profile cli" begin
         mktempdir() do parent
             spec = ProjectSpec("CliProf"; parent=parent, profile=:cli,
-                               initialize_git=false)
+                initialize_git=false)
             path = create_project(spec)
             @test isdir(joinpath(path, "test"))
             @test isdir(joinpath(path, "app"))
@@ -523,15 +580,15 @@ using JuliaProjectBootstrap: parse_new_args
 
     @testset "Integration: profile matrix" begin
         profiles = (
-            (:full,       Set([:test, :docs, :benchmarks, :app])),
-            (:package,    Set([:test])),
+            (:full, Set([:test, :docs, :benchmarks, :app])),
+            (:package, Set([:test])),
             (:scientific, Set([:test, :docs, :benchmarks])),
-            (:cli,        Set([:test, :app])),
+            (:cli, Set([:test, :app])),
         )
         for (profile, expected) in profiles
             mktempdir() do parent
                 spec = ProjectSpec("Mat$(profile)"; parent=parent, profile=profile,
-                                   initialize_git=false)
+                    initialize_git=false)
                 path = create_project(spec)
                 @test spec.environments == expected
                 @test verify_project(spec)
@@ -640,24 +697,21 @@ using JuliaProjectBootstrap: parse_new_args
 
             # 1. Duplicate entries.
             write(proj_path, replace(original,
-                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" =>
-                "[\"test\", \"test\", \"docs\", \"benchmarks\"]"))
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" => "[\"test\", \"test\", \"docs\", \"benchmarks\"]"))
             err = try verify_project(spec); nothing catch e; e end
             @test err isa ErrorException
             @test occursin("duplicate", err.msg)
 
             # 2. Absolute path.
             write(proj_path, replace(original,
-                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" =>
-                "[\"test\", \"/etc\"]"))
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" => "[\"test\", \"/etc\"]"))
             err = try verify_project(spec); nothing catch e; e end
             @test err isa ErrorException
             @test occursin("absolute path", err.msg)
 
             # 3. ".." component.
             write(proj_path, replace(original,
-                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" =>
-                "[\"test\", \"../evil\"]"))
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" => "[\"test\", \"../evil\"]"))
             err = try verify_project(spec); nothing catch e; e end
             @test err isa ErrorException
             @test occursin("\"..\"", err.msg)
@@ -792,7 +846,7 @@ using JuliaProjectBootstrap: parse_new_args
     @testset "verify_project: unexpected env" begin
         mktempdir() do parent
             spec = ProjectSpec("UnexpProbe"; parent=parent, profile=:package,
-                               initialize_git=false)
+                initialize_git=false)
             path = create_project(spec)
             @test verify_project(spec)
 
@@ -809,7 +863,7 @@ using JuliaProjectBootstrap: parse_new_args
     @testset "verify_project: missing env" begin
         mktempdir() do parent
             spec = ProjectSpec("MissProbe"; parent=parent, profile=:full,
-                               initialize_git=false)
+                initialize_git=false)
             path = create_project(spec)
             rm(joinpath(path, "docs"); recursive=true)
             @test_throws ErrorException verify_project(spec)
@@ -817,7 +871,7 @@ using JuliaProjectBootstrap: parse_new_args
 
         mktempdir() do parent
             spec = ProjectSpec("MissAppProbe"; parent=parent, profile=:full,
-                               initialize_git=false)
+                initialize_git=false)
             path = create_project(spec)
             rm(joinpath(path, "app"); recursive=true)
             @test_throws ErrorException verify_project(spec)
