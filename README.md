@@ -1,8 +1,10 @@
+# README.md (v0.7.1)
+
 # JuliaProjectBootstrap.jl
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.7.0** — see [Release notes](#release-notes) for details.
+**Latest release: v0.7.1** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia projects that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -456,7 +458,7 @@ them.
 > `profile`, `environments`. The 0.6.0 six-argument positional
 > constructor `ProjectSpec(name, dest, version, uuid, init_git,
 init_app)` raises `MethodError`. The keyword form is the
-> recommended API and has been stable across 0.5.0 → 0.7.0 except for
+> recommended API and has been stable across 0.5.0 → 0.7.1 except for
 > the added `profile` / `environments` kwargs.
 
 ## Development
@@ -469,7 +471,7 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (356 tests) covers:
+The default test suite (362 tests) covers:
 
 - Name and destination validation.
 - Profile and environment validation (`validate_profile`,
@@ -493,12 +495,13 @@ The default test suite (356 tests) covers:
   environment subset, `verify_project` passes, and the file tree
   matches `spec.environments`.
 - `verify_project: workspace structure`, `verify_project: root
-Project.toml structure`, and `verify_project: workspace duplicates`:
+Project.toml structure`, `verify_project: workspace duplicates`,
+  and `verify_project: workspace exact membership and order`:
   corrupt `[workspace]`, root `[deps]`, and root `Project.toml`
   (`name`/`uuid`/`version` missing or with wrong type, duplicate
-  entries, absolute paths, `..` components) and confirm
-  `verify_project` fails each time with a clear message, then restores
-  the file and confirms it passes.
+  entries, absolute paths, `..` components, unexpected extra entries,
+  non-canonical order) and confirm `verify_project` fails each time
+  with a clear message, then restores the file and confirms it passes.
 - `verify_project: unexpected env` and `verify_project: missing env`:
   the environment set in `spec.environments` must match the file tree
   exactly — an unexpected `docs/` on a `:package` project or a missing
@@ -535,14 +538,14 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **356** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **358** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **358** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **360** | +4                                                                   |
+| default                                     | **362** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **364** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **364** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **366** | +4                                                                   |
 
 > The counts assume `git` is on `PATH`. Without `git`, `Git init policy`
 > (six checks) and `CLI --no-git end-to-end` (three checks) are skipped,
-> giving **347 / 349 / 349 / 351**.
+> giving **353 / 355 / 355 / 357**.
 
 ```bash
 # Documentation build
@@ -588,7 +591,7 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.7.0 "Project profiles" --test
+julia release.jl 0.7.1 "Exact workspace membership and order" --test
 ```
 
 The script:
@@ -633,6 +636,7 @@ The script does **not** create git commits or tags — those remain manual.
 
 | Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.7.1** | `verify_project` hardening: `[workspace].projects` is now checked for **exact membership** (no unknown extra entries) and **canonical order** (`test, docs, benchmarks, app`, filtered by `spec.environments`). All previously added checks — duplicates, absolute paths, `..` components, per-environment presence/absence — are kept as pre-checks with their own error messages. A set-equal-but-misordered workspace yields an `order mismatch` error; any other deviation yields a general `mismatch` error. Test suite extended from 356 to 362.                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **0.7.0** | Project profiles: `:full` (default, identical to 0.6.0), `:package` (test only), `:scientific` (test+docs+benchmarks), `:cli` (test+app). CLI flags `--profile` and repeatable `--env`; `--no-app` becomes a subtractor over the resolved set. `ProjectSpec` gains `profile::Symbol` and `environments::Set{Symbol}`; `initialize_app` is removed (**breaking:** the 6-argument positional constructor `ProjectSpec(name, dest, version, uuid, init_git, init_app)` now raises `MethodError`). `create_project` and `verify_project` are gated per environment: `test/`, `docs/`, `benchmarks/`, `app/` are present iff their environment is in `spec.environments`, and absent otherwise. `verify_project` hardening: explicit `haskey`+type checks for root `Project.toml` (`name`/`uuid`/`version`) so corrupted files yield "missing required key" instead of `KeyError`; `[workspace].projects` validated for duplicates, absolute paths, and `..` components. Test suite extended from 206 to 356. |
 | **0.6.0** | Application support: separate `app/` subproject (`app/Project.toml` with `name`/`uuid`/`version`, `[deps]`/`[sources]`/`[apps]`, and `app/src/<Name>CLI.jl` with `@main`). `ProjectSpec` gains `initialize_app::Bool = true`. CLI `--no-app` opts out. `bin/<name>` delegates to `<Name>CLI.main` when `app/` is present. `verify_project` structurally validates `app/Project.toml` and checks that the CLI source file exists; the `@main` entry point is exercised by the end-to-end test. `.gitignore` now covers `app/Manifest.toml`.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | **0.5.0** | AutoGit — safe `git init` in generated projects with worktree detection (`is_inside_git_worktree`) and `--no-git` opt-out; `ProjectSpec` gains `initialize_git::Bool = true`; `parse_new_args` accepts `--no-git`; `preview_project` reports the actual git outcome in `--dry-run`; GitHub Actions CI in generated projects.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -707,11 +711,34 @@ The inverse error, `Missing expected file: docs/Project.toml`, means
 `spec.environments` claims `:docs` but the directory was removed.
 Restore the file (or adjust the spec).
 
+### `[workspace].projects order mismatch` or `mismatch` when running `verify_project`
+
+Since 0.7.1, `verify_project` also enforces **exact membership** and
+**canonical order** of `[workspace].projects`:
+
+- The set of entries must equal the environment set of `spec`,
+  projected through the canonical order `test, docs, benchmarks, app`.
+  An unknown extra entry (e.g. `"experiments"`) fails.
+- The order must match the canonical order for that set. A set-equal
+  but reordered list fails with:
+
+  ```
+  [workspace].projects order mismatch: expected ["test", "docs", ...], got [...]
+  ```
+
+  Any other deviation (unknown entry, missing entry, wrong type after
+  the TOML round-trip) fails with a general `mismatch` error.
+
+To fix, either regenerate the project or restore the canonical list.
+For example, a `:full` project must have exactly
+`["test", "docs", "benchmarks", "app"]`; a `:scientific` project must
+have exactly `["test", "docs", "benchmarks"]`.
+
 ### `verify_project` fails after manual edits
 
 `verify_project` is strict by design. It performs **structural**
-checks — file presence, UUID matches, `[workspace]` membership and
-structure, `[sources]` paths, the CLI executable bit, root-dep
+checks — file presence, UUID matches, `[workspace]` membership, order,
+and structure, `[sources]` paths, the CLI executable bit, root-dep
 isolation, nested `[deps]`/`[sources]` in each present sub-environment,
 and the structure of `app/Project.toml` when `:app` is in the set:
 
@@ -729,6 +756,10 @@ Since 0.7.0 it also validates:
 "uuid"` instead of `KeyError`.
 - **`[workspace].projects`** — no duplicates, no absolute paths, no
   `..` components.
+
+Since 0.7.1 the same section is also compared against the expected
+list for `spec.environments` — see the previous troubleshooting entry
+for the exact error wording.
 
 It checks that `app/src/<Name>CLI.jl` exists when `:app` is present.
 The contents of the CLI source are not parsed or validated by
@@ -753,7 +784,7 @@ cases are distinguished:
 ### Slow first `Pkg.test()`
 
 The first run downloads `Documenter.jl`, `BenchmarkTools.jl`, and their
-artefacts. Subsequent runs take ~60 s for the default suite (the
+artefacts. Subsequent runs take ~60–90 s for the default suite (the
 `Integration: profile matrix`, `Integration: profile *` tests, and the
 `App: run end-to-end` / `App: bin fallback` tests each spawn a Julia
 subprocess and/or run `Pkg.instantiate()`).
@@ -772,6 +803,7 @@ subprocess and/or run `Pkg.instantiate()`).
 | **0.5.0** ✅ | AutoGit (safe `git init` with worktree detection; `--no-git` opt-out); GitHub Actions CI in generated projects                              |
 | **0.6.0** ✅ | Application support: `app/` subproject, Julia Apps (`[apps]`, `@main`), `--no-app`                                                          |
 | **0.7.0** ✅ | Project profiles (`full`/`package`/`scientific`/`cli`), `--profile` / `--env`, per-environment generation and verification                  |
+| **0.7.1** ✅ | `verify_project`: exact `[workspace].projects` membership + canonical order                                                                 |
 | 1.0.0        | Full scientific and engineering project generator (custom templates, `experiments/`/`data/`/`results/` in `:scientific`, cross-platform CI) |
 
 ## License
