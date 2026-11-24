@@ -1,10 +1,10 @@
-const RESERVED_NAMES = Set([
+const RESERVED_NAMES = (
     "baremodule", "begin", "break", "catch", "const", "continue",
     "do", "else", "elseif", "end", "export", "false", "finally",
     "for", "function", "global", "if", "import", "let", "local",
     "macro", "module", "mutable", "primitive", "public", "quote",
     "return", "struct", "true", "try", "using", "where", "while"
-])
+)
 
 function validate_name(name::AbstractString)
     value = String(name)
@@ -34,18 +34,69 @@ end
 # this generator. Profiles are named presets over the same set of
 # environments; users override them via `environments=...` in
 # `ProjectSpec` or `--env` on the CLI (see TZ 0.7.0 §4.1, §5.1).
-#
-# `PROFILES` is a read-only registry: callers must treat the values as
-# immutable `Set`s and must not mutate `PROFILES` itself.
 
 const VALID_ENVIRONMENTS = (:test, :docs, :benchmarks, :app)
 
-const PROFILES = Dict{Symbol,Set{Symbol}}(
-    :full       => Set([:test, :docs, :benchmarks, :app]),
-    :package    => Set([:test]),
-    :scientific => Set([:test, :docs, :benchmarks]),
-    :cli        => Set([:test, :app]),
+# Internal source of truth for `PROFILES` (0.8.0). Immutable NamedTuple
+# of `Symbol => Tuple{Symbol,...}` — the registry below wraps it so that
+# external mutation attempts cannot reach the canonical table.
+#
+# Audit for 0.8.0 (grep across src/, test/, JuliaProjectBootstrapCLI/src/):
+# the project only uses `haskey`, `keys`, `length`, `getindex`, and
+# `copy(getindex(...))`. No iteration / `pairs` / `values` / `get` in the
+# codebase. `ProfileRegistry` nevertheless implements Dict-compatible
+# `iterate` / `get`, so that user code written against 0.7.0's
+# `Dict{Symbol,Set{Symbol}}` keeps working.
+const _PROFILE_ENVIRONMENTS = (
+    full       = (:test, :docs, :benchmarks, :app),
+    package    = (:test,),
+    scientific = (:test, :docs, :benchmarks),
+    cli        = (:test, :app),
 )
+
+# Read-only registry of named profiles. `getindex` returns a **fresh**
+# `Set{Symbol}` on every access, so `push!(PROFILES[:package], :docs)`
+# mutates a throwaway copy — the registry itself is unchanged. Attempts
+# to reassign or delete entries (`PROFILES[:x] = ...`,
+# `delete!(PROFILES, :x)`) throw `MethodError`.
+struct ProfileRegistry
+    data::typeof(_PROFILE_ENVIRONMENTS)
+end
+
+const PROFILES = ProfileRegistry(_PROFILE_ENVIRONMENTS)
+
+Base.haskey(r::ProfileRegistry, k::Symbol) = haskey(r.data, k)
+Base.keys(r::ProfileRegistry)              = keys(r.data)
+Base.length(r::ProfileRegistry)            = length(r.data)
+
+function Base.getindex(r::ProfileRegistry, k::Symbol)
+    haskey(r.data, k) || throw(KeyError(k))
+    return Set{Symbol}(r.data[k])
+end
+
+function Base.get(r::ProfileRegistry, k::Symbol, default)
+    haskey(r.data, k) || return default
+    return Set{Symbol}(r.data[k])
+end
+
+# Dict-style iteration: yields `Symbol => Set{Symbol}` (a fresh `Set`),
+# not `Symbol => Tuple` — so `for (k, v) in PROFILES; push!(v, ...)`
+# behaves exactly like it did with `Dict{Symbol,Set{Symbol}}`.
+function Base.iterate(r::ProfileRegistry)
+    it = iterate(pairs(r.data))
+    it === nothing && return nothing
+    pair, state = it
+    return (first(pair) => Set{Symbol}(last(pair)), state)
+end
+
+function Base.iterate(r::ProfileRegistry, state)
+    it = iterate(pairs(r.data), state)
+    it === nothing && return nothing
+    pair, new_state = it
+    return (first(pair) => Set{Symbol}(last(pair)), new_state)
+end
+
+Base.eltype(::Type{ProfileRegistry}) = Pair{Symbol,Set{Symbol}}
 
 function validate_profile(profile::Symbol)
     haskey(PROFILES, profile) || throw(ArgumentError(
