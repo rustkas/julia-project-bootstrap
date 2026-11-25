@@ -90,6 +90,13 @@ using JuliaProjectBootstrap: parse_new_args
         @test get(PROFILES, :bogus, nothing) === nothing
     end
 
+    # 0.9.0: scaffold validation, parallel to validate_profile / validate_environments.
+    @testset "validate_scaffold" begin
+        @test validate_scaffold(:none)
+        @test validate_scaffold(:scientific)
+        @test_throws ArgumentError validate_scaffold(:bogus)
+    end
+
     @testset "ProjectSpec" begin
         mktempdir() do parent
             spec = ProjectSpec("ThermoCalc"; parent=parent)
@@ -163,6 +170,37 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 0.9.0: scaffold is an independent dimension of ProjectSpec.
+    @testset "ProjectSpec: scaffold field" begin
+        mktempdir() do parent
+            s1 = ProjectSpec("S1"; parent=parent, initialize_git=false)
+            @test s1.scaffold === :none
+            @test s1.environments == Set([:test, :docs, :benchmarks, :app])
+
+            s2 = ProjectSpec("S2"; parent=parent, initialize_git=false,
+                scaffold=:scientific)
+            @test s2.scaffold === :scientific
+            @test s2.environments == Set([:test, :docs, :benchmarks, :app])
+
+            @test_throws ArgumentError ProjectSpec("S3"; parent=parent,
+                initialize_git=false, scaffold=:bogus)
+
+            # orthogonal to profile
+            s4 = ProjectSpec("S4"; parent=parent, initialize_git=false,
+                profile=:package, scaffold=:scientific)
+            @test s4.profile === :package
+            @test s4.environments == Set([:test])
+            @test s4.scaffold === :scientific
+
+            # orthogonal to explicit environments
+            s5 = ProjectSpec("S5"; parent=parent, initialize_git=false,
+                environments=Set([:test, :docs]),
+                scaffold=:scientific)
+            @test s5.environments == Set([:test, :docs])
+            @test s5.scaffold === :scientific
+        end
+    end
+
     @testset "ProjectSpec: 0.6.0 positional constructor gone" begin
         # 0.7.0 removed `initialize_app`; the 6-arg positional form from
         # 0.6.0 raises MethodError.
@@ -179,6 +217,7 @@ using JuliaProjectBootstrap: parse_new_args
         @test !o.no_app
         @test o.profile === :full    # 0.7.0
         @test o.envs === nothing     # 0.7.0
+        @test o.scaffold === :none   # 0.9.0
 
         o = parse_new_args(["ThermoCalc", "--version", "0.2.0"])
         @test o.version == v"0.2.0"
@@ -250,6 +289,28 @@ using JuliaProjectBootstrap: parse_new_args
         @test_throws ArgumentError parse_new_args(["X", "--env", "docs"])  # no :test
         @test_throws ArgumentError parse_new_args(["X", "--env", "--dry-run"])
         @test_throws ArgumentError parse_new_args(["X", "--profile", "--dry-run"])
+
+        # --- 0.9.0: --scaffold ---
+        o = parse_new_args(["X", "--scaffold", "scientific"])
+        @test o.scaffold === :scientific
+
+        o = parse_new_args(["X", "--scaffold", "none"])
+        @test o.scaffold === :none
+
+        o = parse_new_args(["X", "--profile", "package", "--scaffold", "scientific"])
+        @test o.profile === :package
+        @test o.scaffold === :scientific
+
+        o = parse_new_args(["X", "--env", "test", "--env", "docs",
+            "--scaffold", "scientific"])
+        @test o.envs == [:test, :docs]
+        @test o.scaffold === :scientific
+
+        @test_throws ArgumentError parse_new_args(["X", "--scaffold", "bogus"])
+        @test_throws ArgumentError parse_new_args(["X", "--scaffold"])
+        @test_throws ArgumentError parse_new_args(["X", "--scaffold", "--dry-run"])
+        @test_throws ArgumentError parse_new_args(["X", "--scaffold", "scientific",
+            "--scaffold", "none"])
     end
 
     @testset "CLI: --profile" begin
@@ -599,6 +660,60 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 0.9.0: scientific scaffold — four files under three plain directories,
+    # none of which is a Pkg environment or appears in [workspace].projects.
+    @testset "Integration: scaffold scientific" begin
+        mktempdir() do parent
+            spec = ProjectSpec("SciProbe"; parent=parent, initialize_git=false,
+                scaffold=:scientific)
+            path = create_project(spec)
+            @test isdir(joinpath(path, "experiments"))
+            @test isdir(joinpath(path, "data"))
+            @test isdir(joinpath(path, "results"))
+            @test isfile(joinpath(path, "experiments", "README.md"))
+            @test isfile(joinpath(path, "data", "README.md"))
+            @test isfile(joinpath(path, "results", "README.md"))
+            @test isfile(joinpath(path, "results", ".gitignore"))
+            @test verify_project(spec)
+
+            proj = TOML.parsefile(joinpath(path, "Project.toml"))
+            ws = proj["workspace"]["projects"]
+            @test !("experiments" in ws)
+            @test !("data" in ws)
+            @test !("results" in ws)
+        end
+    end
+
+    # 0.9.0: scaffold=:none (default) produces no scaffold directories.
+    @testset "Integration: scaffold none (default)" begin
+        mktempdir() do parent
+            spec = ProjectSpec("NoneProbe"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            @test !isdir(joinpath(path, "experiments"))
+            @test !isdir(joinpath(path, "data"))
+            @test !isdir(joinpath(path, "results"))
+            @test verify_project(spec)
+        end
+    end
+
+    # 0.9.0: scaffold and environments are independent — :package envs
+    # (test only) can coexist with the scientific scaffold.
+    @testset "Integration: scaffold scientific + :package" begin
+        mktempdir() do parent
+            spec = ProjectSpec("SciPkg"; parent=parent, initialize_git=false,
+                profile=:package, scaffold=:scientific)
+            path = create_project(spec)
+            @test isdir(joinpath(path, "test"))
+            @test !isdir(joinpath(path, "docs"))
+            @test !isdir(joinpath(path, "benchmarks"))
+            @test !isdir(joinpath(path, "app"))
+            @test isdir(joinpath(path, "experiments"))
+            @test isdir(joinpath(path, "data"))
+            @test isdir(joinpath(path, "results"))
+            @test verify_project(spec)
+        end
+    end
+
     @testset "verify_project: workspace structure" begin
         mktempdir() do parent
             spec = ProjectSpec("WsProbe"; parent=parent)
@@ -766,6 +881,48 @@ using JuliaProjectBootstrap: parse_new_args
 
             # 4. Restore canonical workspace — passes.
             write(proj_path, original)
+            @test verify_project(spec)
+        end
+    end
+
+    # 0.9.0: verify_project checks scaffold files (scientific) and rejects
+    # stray scaffold directories (none) — separately from environments.
+    @testset "verify_project: scaffold scientific" begin
+        mktempdir() do parent
+            spec = ProjectSpec("SciVerify"; parent=parent, initialize_git=false,
+                scaffold=:scientific)
+            path = create_project(spec)
+            @test verify_project(spec)
+
+            # 1. Missing data/README.md
+            rm(joinpath(path, "data", "README.md"))
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("data/README.md", err.msg)
+
+            # Restore, then remove results/.gitignore
+            write(joinpath(path, "data", "README.md"), "# Data\n")
+            @test verify_project(spec)
+            rm(joinpath(path, "results", ".gitignore"))
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("results/.gitignore", err.msg)
+        end
+    end
+
+    @testset "verify_project: scaffold none rejects stray dirs" begin
+        mktempdir() do parent
+            spec = ProjectSpec("NoSciVerify"; parent=parent,
+                initialize_git=false)
+            path = create_project(spec)
+            @test verify_project(spec)
+
+            mkpath(joinpath(path, "experiments"))
+            err = try verify_project(spec); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("experiments", err.msg)
+            @test occursin("scaffold is", err.msg)
+            rm(joinpath(path, "experiments"); recursive=true)
             @test verify_project(spec)
         end
     end
@@ -1151,6 +1308,65 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 0.9.0: --scaffold reaches create_project and preview_project.
+    @testset "CLI: --scaffold" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        # 1. Real generation with :scientific scaffold.
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new SciCLI --path $parent --scaffold scientific --no-git`, String)
+            end
+            @test occursin("created successfully", out)
+            path = joinpath(parent, "SciCLI")
+            @test isdir(joinpath(path, "experiments"))
+            @test isdir(joinpath(path, "data"))
+            @test isdir(joinpath(path, "results"))
+            @test isfile(joinpath(path, "experiments", "README.md"))
+            @test isfile(joinpath(path, "results", ".gitignore"))
+        end
+
+        # 2. Default :none — no scaffold directories.
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new NoneCLI --path $parent --no-git`, String)
+            end
+            @test occursin("created successfully", out)
+            path = joinpath(parent, "NoneCLI")
+            @test !isdir(joinpath(path, "experiments"))
+            @test !isdir(joinpath(path, "data"))
+            @test !isdir(joinpath(path, "results"))
+        end
+
+        # 3. Invalid --scaffold value exits non-zero, no directory created.
+        mktempdir() do parent
+            proc = withenv("JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing) do
+                run(pipeline(
+                    `$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new BadCLI --path $parent --scaffold bogus`;
+                    stdout=devnull, stderr=devnull); wait=false)
+            end
+            wait(proc)
+            @test !success(proc)
+            @test !isdir(joinpath(parent, "BadCLI"))
+        end
+
+        # 4. dry-run shows scaffold: scientific and the four files.
+        mktempdir() do parent
+            out = withenv("JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing) do
+                read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new DrySciCLI --path $parent --scaffold scientific --dry-run`, String)
+            end
+            @test occursin("scaffold: scientific", out)
+            @test occursin("experiments/README.md", out)
+            @test occursin("data/README.md", out)
+            @test occursin("results/README.md", out)
+            @test occursin("results/.gitignore", out)
+        end
+    end
+
     @testset "CLI --dry-run output" begin
         cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
 
@@ -1169,6 +1385,8 @@ using JuliaProjectBootstrap: parse_new_args
             # 0.7.0: preview includes profile and envs
             @test occursin("profile: full", out)
             @test occursin("envs:    test, docs, benchmarks, app", out)
+            # 0.9.0: preview includes scaffold
+            @test occursin("scaffold: none", out)
             @test !ispath(joinpath(parent, "DryProbe"))
         end
 
@@ -1181,6 +1399,7 @@ using JuliaProjectBootstrap: parse_new_args
             @test occursin("skip (--no-app)", out)
             @test occursin("profile: full", out)
             @test occursin("envs:    test, docs, benchmarks", out)
+            @test occursin("scaffold: none", out)
         end
     end
 
