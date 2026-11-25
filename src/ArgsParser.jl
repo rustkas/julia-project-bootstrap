@@ -1,6 +1,6 @@
 # Argument parser for the `new` command.
 # Returns a NamedTuple:
-#   (name, parent, version, dry_run, no_git, no_app, profile, envs)
+#   (name, parent, version, dry_run, no_git, no_app, profile, envs, scaffold)
 #
 # Field notes:
 #   `profile::Symbol`                    — preset from `--profile`
@@ -8,6 +8,8 @@
 #   `envs::Union{Nothing,Vector{Symbol}}` — explicit environments from
 #                                          repeatable `--env` (default
 #                                          `nothing`)
+#   `scaffold::Symbol`                   — project scaffold from
+#                                          `--scaffold` (default `:none`)
 #
 # Throws ArgumentError if arguments are invalid.
 #
@@ -19,6 +21,10 @@
 #              resolving `profile` / `envs` / `no_app` into a final
 #              `Set{Symbol}` is the caller's responsibility (see
 #              `JuliaProjectBootstrapCLI.@main`).
+# Since 0.9.0: `--scaffold <name>` selects an additional project structure
+#              (`:none` or `:scientific`). `scaffold` is orthogonal to
+#              `profile` and `environments` — it never changes the Pkg
+#              environment set and never appears in `[workspace].projects`.
 
 function parse_new_args(args::AbstractVector{<:AbstractString})
     name = nothing
@@ -29,6 +35,7 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
     no_app = false
     profile = :full
     envs = Symbol[]
+    scaffold = :none
     seen = Set{String}()
 
     i = 1
@@ -75,6 +82,16 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
             startswith(args[i], "-") &&
                 throw(ArgumentError("--env requires a name, got: $(args[i])"))
             push!(envs, Symbol(args[i]))
+        elseif arg == "--scaffold"
+            arg in seen && throw(ArgumentError("Duplicate option: $arg"))
+            push!(seen, arg)
+            i += 1
+            i <= length(args) ||
+                throw(ArgumentError("--scaffold requires a value"))
+            startswith(args[i], "-") &&
+                throw(ArgumentError("--scaffold requires a name, got: $(args[i])"))
+            scaffold = Symbol(args[i])
+            validate_scaffold(scaffold)
         elseif arg == "--dry-run"
             arg in seen && throw(ArgumentError("Duplicate option: $arg"))
             push!(seen, arg)
@@ -112,5 +129,5 @@ function parse_new_args(args::AbstractVector{<:AbstractString})
     end
 
     return (; name, parent, version, dry_run, no_git, no_app, profile,
-              envs = isempty(envs) ? nothing : envs)
+              envs = isempty(envs) ? nothing : envs, scaffold)
 end

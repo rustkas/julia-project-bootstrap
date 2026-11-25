@@ -24,6 +24,10 @@ Options:
   --env <NAME>         Add an environment to the generated set:
                        test, docs, benchmarks, app. Repeatable.
                        Overrides --profile.
+  --scaffold <NAME>    Project scaffold: none (default) or scientific.
+                       Scientific scaffold adds experiments/, data/, and
+                       results/ — plain project directories, not Pkg
+                       environments. Independent of --profile / --env.
   --dry-run            Show what would be created without creating anything
   --no-git             Skip `git init` in the generated project
   --no-app             Skip `app/` subproject (subtract `:app` from the
@@ -82,6 +86,7 @@ function preview_project(spec::ProjectSpec; no_app::Bool=false)
     println("  version: ", spec.version)
     println("  profile: ", spec.profile)
     println("  envs:    ", envs_str)
+    println("  scaffold: ", spec.scaffold)
     println("  git:     ", _git_preview(spec))
     println("  app:     ", _app_preview(spec, no_app))
     println("  files:")
@@ -112,6 +117,12 @@ function preview_project(spec::ProjectSpec; no_app::Bool=false)
     if :app in spec.environments
         println("    app/Project.toml")
         println("    app/src/$(spec.name)CLI.jl")
+    end
+    if spec.scaffold === :scientific
+        println("    experiments/README.md")
+        println("    data/README.md")
+        println("    results/README.md")
+        println("    results/.gitignore")
     end
 end
 
@@ -158,7 +169,8 @@ function (@main)(args)
             version=opts.version,
             initialize_git=(!opts.no_git),
             profile=opts.profile,
-            environments=envs)
+            environments=envs,
+            scaffold=opts.scaffold)
 
         if opts.dry_run
             preview_project(spec; no_app=opts.no_app)

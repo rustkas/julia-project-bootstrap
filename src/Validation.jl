@@ -117,3 +117,28 @@ function validate_environments(envs::AbstractSet{Symbol})
     ))
     return true
 end
+
+# ---------- Project scaffold (0.9.0) ----------
+#
+# `scaffold` is a separate dimension of the project, **independent** of
+# `environments`. Environments are Pkg Workspace members (they appear in
+# `[workspace].projects` and each has its own `Project.toml`). Scaffold
+# directories are ordinary project directories — they are NOT Pkg
+# environments, do not appear in `[workspace].projects`, and have no
+# `Project.toml`.
+#
+#   :none       — no additional directories (default; 0.8.0 behavior)
+#   :scientific — `experiments/`, `data/`, `results/` with READMEs and
+#                 a local `.gitignore` for generated results
+#
+# Any combination of `profile`, `environments`, and `scaffold` is valid;
+# `scaffold` never affects `environments` and vice versa.
+
+const VALID_SCAFFOLDS = (:none, :scientific)
+
+function validate_scaffold(scaffold::Symbol)
+    scaffold in VALID_SCAFFOLDS || throw(ArgumentError(
+        "Unknown scaffold: $scaffold. Valid: $(join(VALID_SCAFFOLDS, ", "))"
+    ))
+    return true
+end

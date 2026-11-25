@@ -14,7 +14,7 @@ include("ProjectGenerator.jl")
 
 export version, ProjectSpec, PROFILES,
        validate_name, validate_destination,
-       validate_profile, validate_environments,
+       validate_profile, validate_environments, validate_scaffold,
        create_project, verify_project, parse_new_args
 
 version() = VERSION

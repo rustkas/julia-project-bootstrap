@@ -37,7 +37,13 @@ end
 # Every directory and file gated by an environment is written only if
 # `spec.environments` contains that environment. Base files (root
 # `Project.toml`, `README.md`, `.gitignore`, `src/`, `bin/`,
-# `.github/workflows/ci.yml`) are always written. See TZ 0.7.0 §5.5.
+# `.github/workflows/ci.yml`) are always written.
+#
+# Since 0.9.0: when `spec.scaffold === :scientific`, additional plain
+# project directories `experiments/`, `data/`, `results/` are written.
+# These are NOT Pkg environments — they have no `Project.toml` and do
+# NOT appear in `[workspace].projects`. `scaffold` is independent from
+# `environments`: any combination is valid.
 function create_project(spec::ProjectSpec)
     validate_destination(spec.destination)
     destination = spec.destination
@@ -101,6 +107,24 @@ function create_project(spec::ProjectSpec)
             write(joinpath(app_src, "$(spec.name)CLI.jl"), app_source_template(spec))
         end
 
+        # --- scaffold: experiments/, data/, results/ (0.9.0) ---
+        # Plain project directories, not Pkg environments. Written only
+        # when `spec.scaffold === :scientific`. `scaffold` is independent
+        # of `environments` — no `Project.toml`, no `[workspace].projects`
+        # entry for these directories.
+        if spec.scaffold === :scientific
+            experiments_dir = joinpath(destination, "experiments")
+            data_dir        = joinpath(destination, "data")
+            results_dir     = joinpath(destination, "results")
+            mkpath(experiments_dir)
+            mkpath(data_dir)
+            mkpath(results_dir)
+            write(joinpath(experiments_dir, "README.md"), experiments_readme_template())
+            write(joinpath(data_dir, "README.md"), data_readme_template())
+            write(joinpath(results_dir, "README.md"), results_readme_template())
+            write(joinpath(results_dir, ".gitignore"), results_gitignore_template())
+        end
+
         # AutoGit: initialize a git repository unless explicitly disabled
         # or the destination is already inside an existing worktree (to
         # avoid accidentally nesting a `.git/` in a parent repo).
@@ -137,7 +161,7 @@ end
 # environment-gated artefact runs only when `spec.environments` contains
 # that environment; when the environment is absent the corresponding
 # directory must **not** exist. Base checks (root `Project.toml`,
-# `[workspace]`, root-dep isolation, CLI bit) always run. See TZ 0.7.0 §6.
+# `[workspace]`, root-dep isolation, CLI bit) always run.
 #
 # Since 0.7.0 (audit 4.4, 4.5):
 #   * root `Project.toml` is validated with explicit `haskey` + type
@@ -146,6 +170,17 @@ end
 #     `KeyError`;
 #   * `[workspace].projects` is validated for duplicates, absolute paths
 #     and `..` components, not only for missing/extra required entries.
+#
+# Since 0.7.1: `[workspace].projects` is also validated for exact
+# membership and canonical order against `spec.environments`.
+#
+# Since 0.9.0: scaffold directories are checked separately from
+# environment directories. With `spec.scaffold === :scientific`,
+# `experiments/README.md`, `data/README.md`, `results/README.md`, and
+# `results/.gitignore` must exist. With `spec.scaffold === :none`,
+# `experiments/`, `data/`, and `results/` must NOT exist. Scaffold
+# directories are NOT Pkg environments and are not checked against
+# `[workspace].projects`.
 function verify_project(spec::ProjectSpec)
     destination = spec.destination
     envs = spec.environments
@@ -203,6 +238,22 @@ function verify_project(spec::ProjectSpec)
     if !(:app in envs)
         !isdir(joinpath(destination, "app")) ||
             error("Unexpected app/ directory (app not in environments)")
+    end
+
+    # 3b. Project scaffold directories (0.9.0).
+    #     `scaffold` is a dimension separate from `environments`:
+    #     scaffold directories are NOT Pkg environments and are not
+    #     listed in `[workspace].projects`.
+    if spec.scaffold === :scientific
+        for f in ["experiments/README.md", "data/README.md",
+                  "results/README.md", "results/.gitignore"]
+            isfile(joinpath(destination, f)) || error("Missing expected file: $f")
+        end
+    else  # :none
+        for d in ("experiments", "data", "results")
+            !isdir(joinpath(destination, d)) ||
+                error("Unexpected $d/ directory (scaffold is $(spec.scaffold))")
+        end
     end
 
     # 4. Root Project.toml consistency with ProjectSpec.

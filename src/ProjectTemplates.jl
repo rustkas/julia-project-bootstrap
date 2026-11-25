@@ -113,10 +113,12 @@ function app_source_template(spec::ProjectSpec)
 end
 
 # ---------- README ----------
-# Section order is fixed: CLI/Usage → Tests → Benchmarks → Documentation.
-# Sections whose environment is absent from `spec.environments` are
-# omitted entirely (not replaced by a placeholder), so `:package` yields
-# a README without Benchmarks/Documentation headers.
+# Section order is fixed: CLI/Usage → Tests → Benchmarks → Documentation
+# → Experiments → Data → Results. Sections whose environment is absent
+# from `spec.environments` (or whose scaffold is not active) are omitted
+# entirely (not replaced by a placeholder), so `:package` yields a README
+# without Benchmarks/Documentation headers and `scaffold=:none` yields a
+# README without Experiments/Data/Results headers.
 function readme_template(spec::ProjectSpec)
     cli = lowercase(spec.name)
     envs = spec.environments
@@ -170,6 +172,26 @@ function readme_template(spec::ProjectSpec)
         ## Documentation
 
             julia --project=. -e 'using Pkg; Pkg.activate("docs"); include("docs/make.jl")'
+        """))
+    end
+
+    if spec.scaffold === :scientific
+        push!(parts, strip("""
+        ## Experiments
+
+        Research scripts live in `experiments/`. See
+        `experiments/README.md` for naming and execution rules.
+
+        ## Data
+
+        Input data lives in `data/`. See `data/README.md` for storage and
+        provenance rules.
+
+        ## Results
+
+        Computed results live in `results/`. See `results/README.md` for
+        output conventions. Generated results are ignored by Git by
+        default (see `results/.gitignore`).
         """))
     end
 
@@ -291,6 +313,139 @@ function benchmarks_run_template(spec::ProjectSpec)
     trial = @benchmark $(spec.name).square(\$x)
     display(trial)
     println("BENCHMARK_COMPLETED")
+    """
+end
+
+# ---------- scaffold: experiments/, data/, results/ (0.9.0) ----------
+# Scaffold directories are ordinary project directories — they are NOT
+# Pkg environments, have no `Project.toml`, and do NOT appear in
+# `[workspace].projects`. Generated only when `spec.scaffold === :scientific`.
+#
+# Templates intentionally have no external dependencies and no artificial
+# example scripts. Their job is to establish conventions for a research
+# project, not to demonstrate a specific workflow.
+
+function experiments_readme_template()
+    return """
+    # Experiments
+
+    Research and computational experiments live in this directory.
+
+    ## Naming
+
+    Use a zero-padded numeric prefix and a short descriptive name:
+
+    ```
+    001_initial_test.jl
+    002_parameter_study.jl
+    003_sensitivity_analysis.jl
+    ```
+
+    The numeric prefix fixes execution order and makes experiments easy
+    to reference from notes and results.
+
+    ## Execution
+
+    Each experiment is a standalone Julia script. Run it from the
+    project root, for example:
+
+    ```
+    julia --project=. experiments/001_initial_test.jl
+    ```
+
+    An experiment script should:
+
+    - read its inputs from `data/`;
+    - write its outputs to `results/`;
+    - be self-contained (no hidden state between experiments);
+    - record the parameters it uses (either inline or in a companion
+      file under `results/`).
+
+    ## Reproducibility
+
+    Record the package version and the Julia version with each result.
+    A `Project.toml` `[compat]` section pins the Julia version; the root
+    `Manifest.toml` pins the exact dependency versions.
+    """
+end
+
+function data_readme_template()
+    return """
+    # Data
+
+    Input data for experiments lives in this directory.
+
+    ## What belongs here
+
+    - measurements and observations;
+    - prepared datasets;
+    - configuration files that describe inputs.
+
+    ## What does NOT belong here
+
+    - computed results — put those in `results/`;
+    - experiment scripts — put those in `experiments/`.
+
+    ## Versioning
+
+    Small and openly licensed datasets **should** be committed to Git so
+    that the repository stays reproducible.
+
+    For large datasets, use one of:
+
+    - [Git LFS](https://git-lfs.github.com/);
+    - a stable external source referenced from a small metadata file in
+      this directory (URL, checksum, retrieval date);
+    - a data download script, if the dataset can be fetched reliably.
+
+    Do not add a blanket `.gitignore` here — the choice of what to
+    version depends on the specific dataset, and the default should be
+    "commit small inputs, reference large ones".
+    """
+end
+
+function results_readme_template()
+    return """
+    # Results
+
+    Computed outputs live in this directory: tables, plots, numerical
+    results, reports, and intermediate artefacts.
+
+    ## Organisation
+
+    Group results by experiment. Recommended layout:
+
+    ```
+    results/
+    001_initial_test/
+        summary.csv
+        plot.png
+    002_parameter_study/
+        summary.csv
+    ```
+
+    The numeric prefix should match the corresponding experiment in
+    `experiments/`.
+
+    ## Versioning
+
+    Generated results are ignored by Git by default (see
+    `results/.gitignore`). Commit a result only if it is small, stable,
+    and serves as a reference value — for example, a baseline output
+    used by tests.
+
+    This directory itself and `README.md` are always tracked, so the
+    layout is preserved across clones.
+    """
+end
+
+function results_gitignore_template()
+    return """
+    # Ignore generated results by default. Keep the directory structure
+    # and its documentation under version control.
+    *
+    !.gitignore
+    !README.md
     """
 end
 
