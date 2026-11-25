@@ -2,7 +2,7 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.8.0** — see [Release notes](#release-notes) for details.
+**Latest release: v0.9.0** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia projects that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -16,6 +16,12 @@ Since **0.7.0** the set of environments is configurable via **project
 profiles** (`:full`, `:package`, `:scientific`, `:cli`) or explicit
 `--env` selections. The default (`:full`) reproduces the 0.6.0 layout
 exactly.
+
+Since **0.9.0** the project can additionally carry a **scaffold** —
+plain project directories for research work (`experiments/`, `data/`,
+`results/`) — selected via `--scaffold scientific`. Scaffold directories
+are **not** Pkg environments: they have no `Project.toml` and never
+appear in `[workspace].projects`.
 
 ## Requirements
 
@@ -87,8 +93,9 @@ Julia project created successfully:
 By default a `.git/` directory is initialized (AutoGit, since 0.5.0),
 and the `:full` profile is used (since 0.7.0) — an `app/` subproject
 with a CLI, plus `test/`, `docs/`, and `benchmarks/`. Use `--no-git`,
-`--no-app`, `--profile`, or `--env` to customize the result (see
-[Project profiles](#project-profiles)).
+`--no-app`, `--profile`, `--env`, or `--scaffold` to customize the
+result (see [Project profiles](#project-profiles) and
+[Project scaffold](#project-scaffold)).
 
 The generated project (`:full` profile) has the following layout:
 
@@ -124,7 +131,8 @@ ThermoCalc/
 ```
 
 Smaller profiles produce subsets of this layout (see
-[Project profiles](#project-profiles)).
+[Project profiles](#project-profiles)), and the scientific scaffold is
+selected separately (see [Project scaffold](#project-scaffold)).
 
 Instantiate the workspace once at the root. This resolves dependencies for
 **all** members (`test`, `docs`, `benchmarks`, `app`) and creates one root
@@ -246,11 +254,47 @@ spec = ProjectSpec("X"; parent=pwd(), profile=:scientific)
 spec = ProjectSpec("X"; parent=pwd(), environments=Set([:test, :docs]))
 ```
 
+## Project scaffold
+
+Since 0.9.0, `scaffold` adds an optional plain-directory structure for
+research or engineering work. It is **orthogonal** to `profile` and
+`environments` — any combination is valid, and scaffold directories
+never appear in `[workspace].projects`.
+
+| Scaffold              | Added directories                                                             |
+| --------------------- | ----------------------------------------------------------------------------- |
+| `:none` (**default**) | —                                                                             |
+| `:scientific`         | `experiments/`, `data/`, `results/` (with READMEs, plus `results/.gitignore`) |
+
+The `:scientific` scaffold is a starting structure for computational
+research: experiment scripts, input data, and computed outputs. It adds
+no dependencies and no artificial example scripts — the README files
+document conventions only.
+
+```bash
+# library + test + docs + benchmarks + experiments/data/results
+julia-project-bootstrap new X --scaffold scientific
+
+# combine with a profile or explicit envs
+julia-project-bootstrap new X --profile package --scaffold scientific
+julia-project-bootstrap new X --env test --env docs --scaffold scientific
+```
+
+From the library:
+
+```julia
+spec = ProjectSpec("X"; parent=pwd(), scaffold=:scientific)
+```
+
+`scaffold` is **not** a Pkg environment: `experiments/`, `data/`, and
+`results/` are ordinary project directories, and `verify_project`
+checks them separately from the workspace members.
+
 ## Generated project architecture
 
 The generated project separates **library** and **application** into
 distinct packages. Which parts are present depends on the profile (or
-explicit `environments` set):
+explicit `environments` set) and the scaffold:
 
 ```
 ThermoCalc/                  Root package + Workspace
@@ -262,15 +306,19 @@ ThermoCalc/                  Root package + Workspace
 ├── app/                     CLI application (separate package) (:app)
 │   ├── Project.toml         [deps] [sources] [apps]
 │   └── src/ThermoCalcCLI.jl @main entry point
+├── experiments/             Research scripts                  (scaffold=:scientific)
+├── data/                    Input data                        (scaffold=:scientific)
+├── results/                 Computed results                  (scaffold=:scientific)
 └── bin/thermocalc           Launcher delegating to the CLI    (always)
 ```
 
-| Part                            | Role                                                                                                                                                        |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/`                          | Library — pure Julia API; `using ThermoCalc` from other packages                                                                                            |
-| `app/`                          | Application — CLI entry point; depends on the library via `[sources].path = ".."`                                                                           |
-| `bin/<name>`                    | Executable launcher — activates `app/` and calls `<Name>CLI.main` if `:app` is present; otherwise activates the root project and calls the library directly |
-| `test/`, `docs/`, `benchmarks/` | Auxiliary development environments, each with its own `Project.toml`                                                                                        |
+| Part                                | Role                                                                                                                                                        |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/`                              | Library — pure Julia API; `using ThermoCalc` from other packages                                                                                            |
+| `app/`                              | Application — CLI entry point; depends on the library via `[sources].path = ".."`                                                                           |
+| `bin/<name>`                        | Executable launcher — activates `app/` and calls `<Name>CLI.main` if `:app` is present; otherwise activates the root project and calls the library directly |
+| `test/`, `docs/`, `benchmarks/`     | Auxiliary development environments, each with its own `Project.toml`                                                                                        |
+| `experiments/`, `data/`, `results/` | Plain directories (not Pkg environments) — present only with `scaffold=:scientific`                                                                         |
 
 Three distinct concepts are kept separate:
 
@@ -320,6 +368,16 @@ The generated project follows the modern Julia 1.13+ model:
   is a separate module `<Name>CLI` that `using <Name>` and defines the
   `@main` entry point. The library's `src/<Name>.jl` never contains
   `@main`, keeping the library and the application cleanly separated.
+- **Scaffold directories** (if `scaffold === :scientific`, since 0.9.0):
+  `experiments/README.md`, `data/README.md`, `results/README.md`, and
+  `results/.gitignore`. These are plain project directories — no
+  `Project.toml` and no entry in `[workspace].projects`.
+  `results/.gitignore` ignores generated results by default but keeps
+  `README.md` and `.gitignore` under version control. `experiments/`
+  and `data/` have no default `.gitignore` — small inputs and
+  experiment scripts are expected to be versioned; large inputs should
+  use Git LFS or an external reference, as documented in
+  `data/README.md`.
 - **Legacy sections `[extras]` and `[targets]` are never generated.**
 - **A shared root `Manifest.toml`** is used to resolve dependencies for
   the Workspace members. Normal workspace instantiation is performed
@@ -360,16 +418,17 @@ julia-project-bootstrap --help
 | `--version <SEMVER>` | Package version (default: `0.1.0`)                                                                              |
 | `--profile <NAME>`   | Project profile: `full` (default), `package`, `scientific`, `cli`                                               |
 | `--env <NAME>`       | Add an environment to the generated set: `test`, `docs`, `benchmarks`, `app`. Repeatable. Overrides `--profile` |
+| `--scaffold <NAME>`  | Project scaffold: `none` (default), `scientific`. Orthogonal to `--profile` / `--env`.                          |
 | `--dry-run`          | Show what would be created without touching the filesystem                                                      |
 | `--no-git`           | Skip `git init` in the generated project                                                                        |
 | `--no-app`           | Subtract `:app` from the resolved environment set                                                               |
 | `--version`          | Print the CLI version                                                                                           |
 | `-h, --help`         | Show usage                                                                                                      |
 
-Options that take a value (`--path`, `--version`, `--profile`, `--env`)
-reject flag-like arguments, so `--path --dry-run` is reported as an
-error rather than silently consuming `--dry-run` as the path. Duplicate
-`--path`/`--version`/`--profile`/`--dry-run`/`--no-git`/`--no-app`
+Options that take a value (`--path`, `--version`, `--profile`, `--env`,
+`--scaffold`) reject flag-like arguments, so `--path --dry-run` is
+reported as an error rather than silently consuming `--dry-run` as the
+path. Duplicate `--path`/`--version`/`--profile`/`--scaffold`/`--dry-run`/`--no-git`/`--no-app`
 options are rejected (`--path a --path b` raises `ArgumentError`) as of
 0.4.2; `--env` is deliberately repeatable.
 
@@ -379,7 +438,7 @@ options are rejected (`--path a --path b` raises `ArgumentError`) as of
 # Default: :full profile — library + test + docs + benchmarks + app/ + git
 julia-project-bootstrap new ThermoCalc
 
-# Preview without creating anything (shows profile, envs, git: and app: outcomes)
+# Preview without creating anything (shows profile, envs, scaffold, git: and app: outcomes)
 julia-project-bootstrap new ThermoCalc --dry-run
 
 # Package-only: library + test, no extra tooling, no CLI
@@ -387,6 +446,9 @@ julia-project-bootstrap new ThermoCalc --profile package
 
 # Scientific: library + test + docs + benchmarks, no CLI
 julia-project-bootstrap new ThermoCalc --profile scientific
+
+# Scientific + research scaffold (experiments/, data/, results/)
+julia-project-bootstrap new ThermoCalc --profile scientific --scaffold scientific
 
 # CLI utility: library + test + app, no docs/benchmarks
 julia-project-bootstrap new ThermoCalc --profile cli
@@ -401,7 +463,8 @@ julia-project-bootstrap new ThermoCalc --no-app
 With `--profile package` (or `--profile scientific`, `--profile cli`),
 the generated project has the corresponding subset of directories and
 `bin/<name>` uses the root-project form. See
-[Project profiles](#project-profiles).
+[Project profiles](#project-profiles). The scientific scaffold is
+independent of the profile — see [Project scaffold](#project-scaffold).
 
 ### Project name rules
 
@@ -422,29 +485,32 @@ spec = ProjectSpec("ThermoCalc";
                    parent=pwd(),
                    version=v"0.1.0",
                    initialize_git=true,
-                   profile=:scientific)
+                   profile=:scientific,
+                   scaffold=:scientific)
 path = create_project(spec)
 
 # By explicit environments (overrides profile)
 spec = ProjectSpec("ThermoCalc";
                    parent=pwd(),
-                   environments=Set([:test, :docs]))
+                   environments=Set([:test, :docs]),
+                   scaffold=:scientific)
 ```
 
 Exported symbols:
 
-| Symbol                                                                            | Purpose                                                       |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `ProjectSpec(name; parent, version, uuid, initialize_git, profile, environments)` | Describe a project to create                                  |
-| `PROFILES::ProfileRegistry`                                                       | Read-only registry of named profiles                          |
-| `validate_name(name)`                                                             | Return `true` or throw `ArgumentError`                        |
-| `validate_destination(path)`                                                      | Check that the destination can be created                     |
-| `validate_profile(profile::Symbol)`                                               | Return `true` or throw `ArgumentError` for an unknown profile |
-| `validate_environments(envs::AbstractSet{Symbol})`                                | Return `true` or throw `ArgumentError` for an invalid set     |
-| `create_project(spec)`                                                            | Write the project to disk and return its path                 |
-| `verify_project(spec)`                                                            | Structurally check an existing project for consistency        |
-| `parse_new_args(args)`                                                            | Parse `new` arguments; throws `ArgumentError` on bad input    |
-| `version()`                                                                       | Return the library version                                    |
+| Symbol                                                                                      | Purpose                                                        |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `ProjectSpec(name; parent, version, uuid, initialize_git, profile, environments, scaffold)` | Describe a project to create                                   |
+| `PROFILES::ProfileRegistry`                                                                 | Read-only registry of named profiles                           |
+| `validate_name(name)`                                                                       | Return `true` or throw `ArgumentError`                         |
+| `validate_destination(path)`                                                                | Check that the destination can be created                      |
+| `validate_profile(profile::Symbol)`                                                         | Return `true` or throw `ArgumentError` for an unknown profile  |
+| `validate_environments(envs::AbstractSet{Symbol})`                                          | Return `true` or throw `ArgumentError` for an invalid set      |
+| `validate_scaffold(scaffold::Symbol)`                                                       | Return `true` or throw `ArgumentError` for an unknown scaffold |
+| `create_project(spec)`                                                                      | Write the project to disk and return its path                  |
+| `verify_project(spec)`                                                                      | Structurally check an existing project for consistency         |
+| `parse_new_args(args)`                                                                      | Parse `new` arguments; throws `ArgumentError` on bad input     |
+| `version()`                                                                                 | Return the library version                                     |
 
 `PROFILES[:name]` returns a **fresh** `Set{Symbol}` on every access, so
 mutating the result does not affect the registry. Reassigning
@@ -454,7 +520,9 @@ entry raises `MethodError`.
 `ProjectSpec(profile=:package)` / `ProjectSpec(environments=Set([:test]))`
 skip the `docs/`, `benchmarks/`, and `app/` subprojects; the resulting
 directory has none of those, and `[workspace].projects` does not list
-them.
+them. `ProjectSpec(scaffold=:scientific)` additionally creates the plain
+directories `experiments/`, `data/`, and `results/` — independent of the
+environment set.
 
 > **Breaking change in 0.7.0:** `ProjectSpec` has **seven** positional
 > fields: `name`, `destination`, `version`, `uuid`, `initialize_git`,
@@ -463,6 +531,11 @@ them.
 init_app)` raises `MethodError`. The keyword form is the
 > recommended API and has been stable across 0.5.0 → 0.8.0 except for
 > the added `profile` / `environments` kwargs.
+>
+> **Breaking change in 0.9.0:** `ProjectSpec` has **eight** positional
+> fields — `scaffold` was added at the end. The 0.8.0 seven-argument
+> positional constructor now raises `MethodError`. The keyword form is
+> unchanged; `scaffold` defaults to `:none`.
 
 ## Development
 
@@ -474,11 +547,11 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (380 tests) covers:
+The default test suite (457 tests) covers:
 
 - Name and destination validation.
-- Profile and environment validation (`validate_profile`,
-  `validate_environments`, the `PROFILES` registry).
+- Profile, environment, and scaffold validation (`validate_profile`,
+  `validate_environments`, `validate_scaffold`, the `PROFILES` registry).
 - `PROFILES: mutation-resistant registry`: `PROFILES[:k]` returns a
   fresh `Set{Symbol}` on every access; `push!(PROFILES[:k], ...)`
   mutates only that copy; `PROFILES[:k] = ...` and
@@ -486,16 +559,20 @@ The default test suite (380 tests) covers:
   `Pair{Symbol,Set{Symbol}}`.
 - `ProjectSpec` construction — profile presets, `environments`
   override, rejection of unknown profiles and invalid sets.
+- `ProjectSpec: scaffold field`: default `:none`, explicit
+  `:scientific`, rejection of unknown values, orthogonality to `profile`
+  and `environments`.
 - `ProjectSpec: no aliasing to PROFILES / caller set`: mutating
   `spec.environments` does not leak into `PROFILES` or into the
   caller-provided `Set`. (`ProjectSpec.environments` remains a mutable
   `Set{Symbol}` — full immutability is deferred to a later breaking
   release.)
 - CLI argument parsing — rejection of flag-like values for
-  `--path`/`--version`/`--profile`/`--env`, rejection of duplicate
-  options (including `--no-git --no-git` and `--no-app --no-app`),
-  `--env` repeatability and deduplication, `--env` overriding
-  `--profile`. All user-input errors raise `ArgumentError`.
+  `--path`/`--version`/`--profile`/`--env`/`--scaffold`, rejection of
+  duplicate options (including `--no-git --no-git`,
+  `--no-app --no-app`, `--scaffold a --scaffold b`), `--env`
+  repeatability and deduplication, `--env` overriding `--profile`.
+  All user-input errors raise `ArgumentError`.
 - `CLI --version disambiguation`: the global `--version` prints the
   library version, while `new ... --version X` sets the generated
   package version.
@@ -507,6 +584,10 @@ The default test suite (380 tests) covers:
   `Integration: profile matrix`: each profile produces exactly its
   environment subset, `verify_project` passes, and the file tree
   matches `spec.environments`.
+- `Integration: scaffold scientific`, `Integration: scaffold none
+(default)`, `Integration: scaffold scientific + :package`: file
+  trees match the scaffold setting, and `[workspace].projects` is
+  unchanged by the scaffold.
 - `verify_project: workspace structure`, `verify_project: root
 Project.toml structure`, `verify_project: workspace duplicates`,
   and `verify_project: workspace exact membership and order`:
@@ -515,6 +596,11 @@ Project.toml structure`, `verify_project: workspace duplicates`,
   entries, absolute paths, `..` components, unexpected extra entries,
   non-canonical order) and confirm `verify_project` fails each time
   with a clear message, then restores the file and confirms it passes.
+- `verify_project: scaffold scientific` and `verify_project: scaffold
+none rejects stray dirs`: a removed scaffold file fails with a clear
+  "Missing expected file" message; a stray scaffold directory on a
+  `:none` project fails with "Unexpected ... directory (scaffold is
+  none)".
 - `verify_project: unexpected env` and `verify_project: missing env`:
   the environment set in `spec.environments` must match the file tree
   exactly — an unexpected `docs/` on a `:package` project or a missing
@@ -536,10 +622,14 @@ Project.toml structure`, `verify_project: workspace duplicates`,
   file trees.
 - `CLI: unknown --profile/--env`: invalid values exit non-zero and
   leave no directory behind.
+- `CLI: --scaffold`: `--scaffold scientific` reaches `create_project`
+  and produces the four scaffold files; default is `:none`; invalid
+  values exit non-zero with no directory behind; dry-run output
+  includes `scaffold: scientific` and the four files.
 - `CLI --no-app end-to-end`, `CLI --no-git end-to-end`: run `new X
 --no-app --no-git` and verify the flags reach `create_project`.
-- `CLI --dry-run output`: verifies `profile:`, `envs:`, `git:` and
-  `app:` lines and that nothing is created on disk.
+- `CLI --dry-run output`: verifies `profile:`, `envs:`, `scaffold:`,
+  `git:` and `app:` lines and that nothing is created on disk.
 - `TEST_UUID` resolution: runs `Pkg.instantiate()` on a generated
   project to confirm the standard-library UUID is valid.
 
@@ -551,14 +641,14 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **380** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **382** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **382** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **384** | +4                                                                   |
+| default                                     | **457** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **459** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **459** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **461** | +4                                                                   |
 
 > The counts assume `git` is on `PATH`. Without `git`, `Git init policy`
 > (six checks) and `CLI --no-git end-to-end` (three checks) are skipped,
-> giving **371 / 373 / 373 / 375**.
+> giving **448 / 450 / 450 / 452**.
 
 ```bash
 # Documentation build
@@ -583,10 +673,10 @@ JuliaProjectBootstrap/
 ├── release.jl                    # version bump helper
 ├── src/
 │   ├── JuliaProjectBootstrap.jl  # public API
-│   ├── Validation.jl             # name/destination/profile/environment validators
-│   ├── ArgsParser.jl             # `new` argument parser (incl. --profile, --env)
+│   ├── Validation.jl             # name/destination/profile/environment/scaffold validators
+│   ├── ArgsParser.jl             # `new` argument parser (incl. --profile, --env, --scaffold)
 │   ├── ProjectSpec.jl            # ProjectSpec, profile ↔ environments resolution
-│   ├── ProjectTemplates.jl       # file templates, incl. app/ and .github/workflows/ci.yml
+│   ├── ProjectTemplates.jl       # file templates, incl. app/ and scaffold READMEs
 │   ├── DependencyVerify.jl       # nested [deps] / [sources] validators
 │   └── ProjectGenerator.jl       # create_project, verify_project, AutoGit
 ├── test/
@@ -604,7 +694,7 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.8.0 "Immutable registries and aliasing contract" --test
+julia release.jl 0.9.0 "Scientific project scaffold" --test
 ```
 
 The script:
@@ -649,6 +739,7 @@ The script does **not** create git commits or tags — those remain manual.
 
 | Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.9.0** | Scientific project scaffold: new `scaffold::Symbol` field in `ProjectSpec` (`:none` default, `:scientific`); new CLI `--scaffold <NAME>` flag. The `:scientific` scaffold adds `experiments/`, `data/`, and `results/` — plain project directories that are **not** Pkg environments and never appear in `[workspace].projects`. `verify_project` checks scaffold files and rejects stray scaffold directories, separately from the environment set. `scaffold` is orthogonal to `profile` and `environments` — any combination is valid. Test suite extended from 380 to 457.                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | **0.8.0** | `PROFILES` is now a read-only `ProfileRegistry`: `getindex` returns a fresh `Set{Symbol}`, iteration yields `Pair{Symbol,Set{Symbol}}`, `setindex!` / `delete!` raise `MethodError`. `RESERVED_NAMES` is now an immutable tuple. `ProjectSpec.environments` remains a mutable `Set{Symbol}` (documented as read-only; full immutability is deferred to a later breaking release) — mutating it does not leak into `PROFILES` or caller-provided sets, pinned by regression tests. Test suite extended from 362 to 380.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **0.7.1** | `verify_project` hardening: `[workspace].projects` is now checked for **exact membership** (no unknown extra entries) and **canonical order** (`test, docs, benchmarks, app`, filtered by `spec.environments`). All previously added checks — duplicates, absolute paths, `..` components, per-environment presence/absence — are kept as pre-checks with their own error messages. A set-equal-but-misordered workspace yields an `order mismatch` error; any other deviation yields a general `mismatch` error. Test suite extended from 356 to 362.                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **0.7.0** | Project profiles: `:full` (default, identical to 0.6.0), `:package` (test only), `:scientific` (test+docs+benchmarks), `:cli` (test+app). CLI flags `--profile` and repeatable `--env`; `--no-app` becomes a subtractor over the resolved set. `ProjectSpec` gains `profile::Symbol` and `environments::Set{Symbol}`; `initialize_app` is removed (**breaking:** the 6-argument positional constructor `ProjectSpec(name, dest, version, uuid, init_git, init_app)` now raises `MethodError`). `create_project` and `verify_project` are gated per environment: `test/`, `docs/`, `benchmarks/`, `app/` are present iff their environment is in `spec.environments`, and absent otherwise. `verify_project` hardening: explicit `haskey`+type checks for root `Project.toml` (`name`/`uuid`/`version`) so corrupted files yield "missing required key" instead of `KeyError`; `[workspace].projects` validated for duplicates, absolute paths, and `..` components. Test suite extended from 206 to 356. |
@@ -725,6 +816,20 @@ The inverse error, `Missing expected file: docs/Project.toml`, means
 `spec.environments` claims `:docs` but the directory was removed.
 Restore the file (or adjust the spec).
 
+### `Unexpected <dir>/ directory (scaffold is none)` when running `verify_project`
+
+Since 0.9.0, `verify_project` also checks scaffold directories. With
+`scaffold=:none` (the default), `experiments/`, `data/`, and `results/`
+must **not** exist. If they should be present, regenerate with
+`--scaffold scientific` (or pass `scaffold=:scientific` in
+`ProjectSpec`). If they were added by hand, either delete them or
+regenerate the project.
+
+The inverse error, `Missing expected file: experiments/README.md` (or
+`data/README.md`, `results/README.md`, `results/.gitignore`), means
+`scaffold=:scientific` is set but a required file was removed. Restore
+it or remove the whole directory.
+
 ### `[workspace].projects order mismatch` or `mismatch` when running `verify_project`
 
 Since 0.7.1, `verify_project` also enforces **exact membership** and
@@ -732,7 +837,7 @@ Since 0.7.1, `verify_project` also enforces **exact membership** and
 
 - The set of entries must equal the environment set of `spec`,
   projected through the canonical order `test, docs, benchmarks, app`.
-  An unknown extra entry (e.g. `"experiments"`) fails.
+  An unknown extra entry fails.
 - The order must match the canonical order for that set. A set-equal
   but reordered list fails with:
 
@@ -746,7 +851,9 @@ Since 0.7.1, `verify_project` also enforces **exact membership** and
 To fix, either regenerate the project or restore the canonical list.
 For example, a `:full` project must have exactly
 `["test", "docs", "benchmarks", "app"]`; a `:scientific` project must
-have exactly `["test", "docs", "benchmarks"]`.
+have exactly `["test", "docs", "benchmarks"]`. Scaffold directories
+(`experiments/`, `data/`, `results/`) are **not** Pkg environments and
+must not be listed.
 
 ### `PROFILES` cannot be mutated
 
@@ -767,7 +874,8 @@ If you need a custom environment set, use
 checks — file presence, UUID matches, `[workspace]` membership, order,
 and structure, `[sources]` paths, the CLI executable bit, root-dep
 isolation, nested `[deps]`/`[sources]` in each present sub-environment,
-and the structure of `app/Project.toml` when `:app` is in the set:
+scaffold files (when `scaffold=:scientific`), and the structure of
+`app/Project.toml` when `:app` is in the set:
 
 - `name` equal to `<Name>CLI`,
 - deterministic `uuid5(root_uuid, "<Name>CLI")`,
@@ -787,6 +895,11 @@ Since 0.7.0 it also validates:
 Since 0.7.1 the same section is also compared against the expected
 list for `spec.environments` — see the previous troubleshooting entry
 for the exact error wording.
+
+Since 0.9.0 scaffold directories are checked separately: with
+`scaffold=:scientific`, the four files under `experiments/`, `data/`,
+and `results/` must exist; with `scaffold=:none`, those directories
+must not exist.
 
 It checks that `app/src/<Name>CLI.jl` exists when `:app` is present.
 The contents of the CLI source are not parsed or validated by
@@ -812,27 +925,29 @@ cases are distinguished:
 
 The first run downloads `Documenter.jl`, `BenchmarkTools.jl`, and their
 artefacts. Subsequent runs take ~60–90 s for the default suite (the
-`Integration: profile matrix`, `Integration: profile *` tests, and the
+`Integration: profile matrix`, `Integration: profile *` tests, the
+`CLI: --scaffold` subprocess invocations, and the
 `App: run end-to-end` / `App: bin fallback` tests each spawn a Julia
 subprocess and/or run `Pkg.instantiate()`).
 
 ## Roadmap
 
-| Version      | Features                                                                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| **0.1.0** ✅ | Package + Workspace + Tests + CLI                                                                                                           |
-| **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                    |
-| **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                                                                                          |
-| **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                                                                                   |
-| **0.4.1** ✅ | Release workflow hardening; license; troubleshooting                                                                                        |
-| **0.4.2** ✅ | Release workflow fixes; duplicate-option rejection; strict `[workspace]` validation                                                         |
-| **0.4.3** ✅ | `verify_project` hardening: nested `[deps]` / `[sources]` structure validation                                                              |
-| **0.5.0** ✅ | AutoGit (safe `git init` with worktree detection; `--no-git` opt-out); GitHub Actions CI in generated projects                              |
-| **0.6.0** ✅ | Application support: `app/` subproject, Julia Apps (`[apps]`, `@main`), `--no-app`                                                          |
-| **0.7.0** ✅ | Project profiles (`full`/`package`/`scientific`/`cli`), `--profile` / `--env`, per-environment generation and verification                  |
-| **0.7.1** ✅ | `verify_project`: exact `[workspace].projects` membership + canonical order                                                                 |
-| **0.8.0** ✅ | `PROFILES` as read-only `ProfileRegistry`; `RESERVED_NAMES` as immutable tuple; aliasing regression tests                                   |
-| 1.0.0        | Full scientific and engineering project generator (custom templates, `experiments/`/`data/`/`results/` in `:scientific`, cross-platform CI) |
+| Version      | Features                                                                                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.1.0** ✅ | Package + Workspace + Tests + CLI                                                                                                      |
+| **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project`                                                               |
+| **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                                                                                     |
+| **0.4.0** ✅ | Benchmarks environment (`benchmarks/`, BenchmarkTools.jl)                                                                              |
+| **0.4.1** ✅ | Release workflow hardening; license; troubleshooting                                                                                   |
+| **0.4.2** ✅ | Release workflow fixes; duplicate-option rejection; strict `[workspace]` validation                                                    |
+| **0.4.3** ✅ | `verify_project` hardening: nested `[deps]` / `[sources]` structure validation                                                         |
+| **0.5.0** ✅ | AutoGit (safe `git init` with worktree detection; `--no-git` opt-out); GitHub Actions CI in generated projects                         |
+| **0.6.0** ✅ | Application support: `app/` subproject, Julia Apps (`[apps]`, `@main`), `--no-app`                                                     |
+| **0.7.0** ✅ | Project profiles (`full`/`package`/`scientific`/`cli`), `--profile` / `--env`, per-environment generation and verification             |
+| **0.7.1** ✅ | `verify_project`: exact `[workspace].projects` membership + canonical order                                                            |
+| **0.8.0** ✅ | `PROFILES` as read-only `ProfileRegistry`; `RESERVED_NAMES` as immutable tuple; aliasing regression tests                              |
+| **0.9.0** ✅ | Scientific project scaffold (`scaffold=:scientific`, `--scaffold`); `experiments/` / `data/` / `results/` as plain project directories |
+| 1.0.0        | Full scientific and engineering project generator (custom templates, cross-platform CI)                                                |
 
 ## License
 
