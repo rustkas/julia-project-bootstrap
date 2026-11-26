@@ -201,6 +201,80 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 0.9.1: load_spec builds a ProjectSpec for an existing project on
+    # disk. Closes the API gap where the keyword ProjectSpec constructor
+    # rejects existing destinations, leaving no public way to call
+    # verify_project on a real project.
+    @testset "load_spec" begin
+        mktempdir() do parent
+            # Round-trip: create → load → verify
+            spec = ProjectSpec("LoadProbe"; parent=parent,
+                initialize_git=false, scaffold=:scientific)
+            create_project(spec)
+            loaded = load_spec(spec.destination)
+            @test loaded.name == spec.name
+            @test loaded.uuid == spec.uuid
+            @test loaded.version == spec.version
+            @test loaded.destination == spec.destination
+            @test loaded.environments == spec.environments
+            @test loaded.scaffold === :scientific
+            @test loaded.initialize_git == false   # always false for existing
+            @test loaded.profile === :full         # diagnostic only
+            @test verify_project(loaded)
+
+            # :none scaffold round-trip
+            spec2 = ProjectSpec("LoadNone"; parent=parent, initialize_git=false)
+            create_project(spec2)
+            loaded2 = load_spec(spec2.destination)
+            @test loaded2.scaffold === :none
+            @test verify_project(loaded2)
+        end
+
+        # Nonexistent path
+        mktempdir() do parent
+            err = try load_spec(joinpath(parent, "nope")); nothing catch e; e end
+            @test err isa ArgumentError
+            @test occursin("does not exist", err.msg)
+        end
+
+        # Directory without Project.toml
+        mktempdir() do parent
+            empty = joinpath(parent, "Empty")
+            mkdir(empty)
+            err = try load_spec(empty); nothing catch e; e end
+            @test err isa ArgumentError
+            @test occursin("Project.toml", err.msg)
+        end
+
+        # Corrupt Project.toml: missing uuid
+        mktempdir() do parent
+            spec = ProjectSpec("LoadBad"; parent=parent, initialize_git=false)
+            create_project(spec)
+            proj_path = joinpath(spec.destination, "Project.toml")
+            proj = TOML.parsefile(proj_path)
+            delete!(proj, "uuid")
+            open(proj_path, "w") do io; TOML.print(io, proj); end
+            err = try load_spec(spec.destination); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("missing required key \"uuid\"", err.msg)
+        end
+
+        # Unknown env entries are dropped (left for verify to flag)
+        mktempdir() do parent
+            spec = ProjectSpec("LoadUnk"; parent=parent, initialize_git=false)
+            create_project(spec)
+            proj_path = joinpath(spec.destination, "Project.toml")
+            proj = TOML.parsefile(proj_path)
+            push!(proj["workspace"]["projects"], "bogus")
+            open(proj_path, "w") do io; TOML.print(io, proj); end
+            loaded = load_spec(spec.destination)
+            @test !(:bogus in loaded.environments)
+            @test loaded.environments == Set([:test, :docs, :benchmarks, :app])
+            # verify_project still fails on the bad workspace
+            @test_throws ErrorException verify_project(loaded)
+        end
+    end
+
     @testset "ProjectSpec: 0.6.0 positional constructor gone" begin
         # 0.7.0 removed `initialize_app`; the 6-arg positional form from
         # 0.6.0 raises MethodError.

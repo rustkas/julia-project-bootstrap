@@ -27,6 +27,19 @@ function validate_destination(destination::AbstractString)
     return true
 end
 
+# 0.9.1: mirror check for an existing directory, used by `load_spec`.
+# Deliberately *minimal*: only checks that the directory exists and has a
+# `Project.toml`. Full structural validation is `verify_project`'s job —
+# `load_spec` builds a `ProjectSpec` for an existing project so that
+# `verify_project` can be called from outside the generator.
+function validate_existing_destination(destination::AbstractString)
+    path = abspath(destination)
+    isdir(path) || throw(ArgumentError("Destination does not exist: $path"))
+    isfile(joinpath(path, "Project.toml")) ||
+        throw(ArgumentError("Not a Julia project (missing Project.toml): $path"))
+    return true
+end
+
 # ---------- Project profiles and environments (0.7.0) ----------
 #
 # Every project has a non-empty set of environments. `:test` is mandatory

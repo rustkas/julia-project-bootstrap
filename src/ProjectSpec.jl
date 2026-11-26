@@ -60,3 +60,71 @@ function ProjectSpec(
     return ProjectSpec(String(name), destination, version, uuid,
                        initialize_git, profile, envs, scaffold)
 end
+
+# Build a `ProjectSpec` for an **existing** project on disk (0.9.1).
+#
+# The keyword `ProjectSpec(...)` constructor is for *creation*: it calls
+# `validate_destination` and rejects an already-existing path. That leaves
+# no public way to call `verify_project` on a real, existing project.
+# `load_spec(path)` fills that gap: it reads `Project.toml`,
+# reconstructs the spec, and returns it. It is intentionally a *separate*
+# function, not a flag on the constructor, because "create new" and
+# "read existing" are different operations.
+#
+# Reconstruction rules:
+#   * `name`/`uuid`/`version` — read directly from `Project.toml`
+#   * `environments` — known entries from `[workspace].projects`; any
+#     unknown entry is dropped here and left for `verify_project` to
+#     flag via its exact-membership check (so `load_spec` never *hides*
+#     a corrupted workspace)
+#   * `scaffold` — `:scientific` iff any of `experiments/`, `data/`,
+#     `results/` exists; `:none` otherwise (partial removal of a
+#     scientific scaffold still yields `:scientific`, so the error is
+#     a specific "Missing expected file" from `verify_project`, not a
+#     generic "Unexpected directory")
+#   * `initialize_git` — `false` (irrelevant for verification; the
+#     directory already exists, `create_project` would not be called)
+#   * `profile` — `:full` (diagnostic only; `environments` is
+#     authoritative)
+function load_spec(path::AbstractString)
+    validate_existing_destination(path)
+    dest = abspath(path)
+
+    proj = TOML.parsefile(joinpath(dest, "Project.toml"))
+    proj isa AbstractDict ||
+        error("$dest/Project.toml must be a TOML table, got $(typeof(proj))")
+    for key in ("name", "uuid", "version")
+        haskey(proj, key) ||
+            error("$dest/Project.toml missing required key \"$key\"")
+        proj[key] isa AbstractString ||
+            error("$dest/Project.toml: \"$key\" must be a string, got $(typeof(proj[key]))")
+    end
+
+    ws = get(get(proj, "workspace", Dict{String,Any}()), "projects", Any[])
+    ws isa AbstractVector ||
+        error("$dest/Project.toml [workspace].projects must be an array, got $(typeof(ws))")
+    envs = Set{Symbol}()
+    for e in ws
+        e isa AbstractString ||
+            error("$dest/Project.toml [workspace].projects entries must be strings, got $(typeof(e))")
+        sym = Symbol(e)
+        sym in VALID_ENVIRONMENTS && push!(envs, sym)
+    end
+
+    has_scaffold_dirs =
+        isdir(joinpath(dest, "experiments")) ||
+        isdir(joinpath(dest, "data")) ||
+        isdir(joinpath(dest, "results"))
+    scaffold = has_scaffold_dirs ? :scientific : :none
+
+    return ProjectSpec(
+        String(proj["name"]),
+        dest,
+        VersionNumber(proj["version"]),
+        UUID(proj["uuid"]),
+        false,       # initialize_git
+        :full,       # profile (diagnostic only)
+        envs,
+        scaffold,
+    )
+end
