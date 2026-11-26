@@ -22,13 +22,13 @@ version = "1.11.0"
 deps = ["TOML", "UUIDs"]
 path = "."
 uuid = "f870d5e3-4c6b-4819-aa09-b3f38af14097"
-version = "0.9.0"
+version = "0.9.1"
 
 [[deps.JuliaProjectBootstrapCLI]]
 deps = ["JuliaProjectBootstrap"]
 path = "JuliaProjectBootstrapCLI"
 uuid = "a3749459-972c-4570-b105-193ff8736771"
-version = "0.9.0"
+version = "0.9.1"
 
 [[deps.JuliaSyntaxHighlighting]]
 deps = ["StyledStrings"]

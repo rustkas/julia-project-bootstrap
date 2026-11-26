@@ -1,6 +1,6 @@
 name = "JuliaProjectBootstrapCLI"
 uuid = "a3749459-972c-4570-b105-193ff8736771"
-version = "0.9.0"
+version = "0.9.1"
 authors = ["Kosorukov Anatolii <java1cprog@gmail.com>"]
 
 [deps]
