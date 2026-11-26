@@ -2,7 +2,7 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.9.0** — see [Release notes](#release-notes) for details.
+**Latest release: v0.9.1** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia projects that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -22,6 +22,10 @@ plain project directories for research work (`experiments/`, `data/`,
 `results/`) — selected via `--scaffold scientific`. Scaffold directories
 are **not** Pkg environments: they have no `Project.toml` and never
 appear in `[workspace].projects`.
+
+Since **0.9.1** the library provides `load_spec(path)` to build a
+`ProjectSpec` for an **existing** project on disk, so `verify_project`
+can be called from outside the generator.
 
 ## Requirements
 
@@ -388,7 +392,9 @@ The generated project follows the modern Julia 1.13+ model:
 - **`.git/`** is initialized by default (since 0.5.0). AutoGit skips
   initialization if `parent` is already inside a git worktree — and is
   disabled entirely with `--no-git`. If `git` is not on `PATH`, AutoGit
-  is skipped with a warning.
+  is skipped with a warning. **AutoGit does not create an initial
+  commit** — that is left to you, so the first commit message and any
+  pre-commit hooks are yours to control.
 - **`.github/workflows/ci.yml`** is generated with a Julia version matrix
   (`'1.13'` and `'1'`) using `julia-actions/setup-julia@v2`,
   `julia-actions/cache@v1`, `julia-actions/julia-buildpkg@v1`, and
@@ -501,6 +507,7 @@ Exported symbols:
 | Symbol                                                                                      | Purpose                                                        |
 | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | `ProjectSpec(name; parent, version, uuid, initialize_git, profile, environments, scaffold)` | Describe a project to create                                   |
+| `load_spec(path)`                                                                           | Build a `ProjectSpec` for an existing project on disk (0.9.1)  |
 | `PROFILES::ProfileRegistry`                                                                 | Read-only registry of named profiles                           |
 | `validate_name(name)`                                                                       | Return `true` or throw `ArgumentError`                         |
 | `validate_destination(path)`                                                                | Check that the destination can be created                      |
@@ -524,6 +531,35 @@ them. `ProjectSpec(scaffold=:scientific)` additionally creates the plain
 directories `experiments/`, `data/`, and `results/` — independent of the
 environment set.
 
+### Verifying an existing project
+
+The keyword `ProjectSpec(...)` constructor is for **creating** a new
+project: it calls `validate_destination` and rejects an already-existing
+path. To verify an existing project on disk, build the spec with
+`load_spec(path)`:
+
+```julia
+using JuliaProjectBootstrap
+
+spec = load_spec("/path/to/existing/project")
+verify_project(spec)   # => true, or throws on the first violated invariant
+```
+
+`load_spec` reads `Project.toml` and the presence of scaffold directories
+from the project itself; it does not accept `parent`/`version`/`uuid`
+arguments because those are read from `Project.toml`. It also does not
+validate the project — that is `verify_project`'s job. If a project is
+corrupted, `load_spec` may succeed (with `environments` reflecting what
+is currently in `[workspace].projects`), and `verify_project` will throw
+on the first deviation.
+
+> **Important:** `load_spec` and `verify_project` belong to the
+> `JuliaProjectBootstrap` package. To call them from a shell, activate
+> the **generator's** project (`--project=/path/to/JuliaProjectBootstrap`),
+> not the generated project's. The generated project's `Project.toml`
+> does not list `JuliaProjectBootstrap` as a dependency. See the
+> troubleshooting entry below.
+
 > **Breaking change in 0.7.0:** `ProjectSpec` has **seven** positional
 > fields: `name`, `destination`, `version`, `uuid`, `initialize_git`,
 > `profile`, `environments`. The 0.6.0 six-argument positional
@@ -534,8 +570,10 @@ init_app)` raises `MethodError`. The keyword form is the
 >
 > **Breaking change in 0.9.0:** `ProjectSpec` has **eight** positional
 > fields — `scaffold` was added at the end. The 0.8.0 seven-argument
-> positional constructor now raises `MethodError`. The keyword form is
-> unchanged; `scaffold` defaults to `:none`.
+> positional constructor now raises `MethodError`. The keyword form has
+> been extended with an optional `scaffold=:none`; existing keyword
+> calls continue to work unchanged. The positional constructor is not
+> recommended for external use.
 
 ## Development
 
@@ -547,7 +585,7 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (457 tests) covers:
+The default test suite (477 tests) covers:
 
 - Name and destination validation.
 - Profile, environment, and scaffold validation (`validate_profile`,
@@ -567,6 +605,12 @@ The default test suite (457 tests) covers:
   caller-provided `Set`. (`ProjectSpec.environments` remains a mutable
   `Set{Symbol}` — full immutability is deferred to a later breaking
   release.)
+- `load_spec`: round-trip create→load→verify for both `:none` and
+  `:scientific`; `ArgumentError` on nonexistent path and on directory
+  without `Project.toml`; `ErrorException` on corrupt `Project.toml`
+  (missing required key); unknown entries in `[workspace].projects`
+  are dropped from `environments` and later flagged by
+  `verify_project`.
 - CLI argument parsing — rejection of flag-like values for
   `--path`/`--version`/`--profile`/`--env`/`--scaffold`, rejection of
   duplicate options (including `--no-git --no-git`,
@@ -641,14 +685,14 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **457** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **459** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **459** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **461** | +4                                                                   |
+| default                                     | **477** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **479** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **479** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **481** | +4                                                                   |
 
 > The counts assume `git` is on `PATH`. Without `git`, `Git init policy`
 > (six checks) and `CLI --no-git end-to-end` (three checks) are skipped,
-> giving **448 / 450 / 450 / 452**.
+> giving **468 / 470 / 470 / 472**.
 
 ```bash
 # Documentation build
@@ -675,7 +719,7 @@ JuliaProjectBootstrap/
 │   ├── JuliaProjectBootstrap.jl  # public API
 │   ├── Validation.jl             # name/destination/profile/environment/scaffold validators
 │   ├── ArgsParser.jl             # `new` argument parser (incl. --profile, --env, --scaffold)
-│   ├── ProjectSpec.jl            # ProjectSpec, profile ↔ environments resolution
+│   ├── ProjectSpec.jl            # ProjectSpec, load_spec, profile ↔ environments resolution
 │   ├── ProjectTemplates.jl       # file templates, incl. app/ and scaffold READMEs
 │   ├── DependencyVerify.jl       # nested [deps] / [sources] validators
 │   └── ProjectGenerator.jl       # create_project, verify_project, AutoGit
@@ -694,7 +738,7 @@ Version bump, resolution, and the follow-up git commands are handled by
 `release.jl`:
 
 ```bash
-julia release.jl 0.9.0 "Scientific project scaffold" --test
+julia release.jl 0.9.1 "load_spec and feedback from ThermoCalc" --test
 ```
 
 The script:
@@ -739,6 +783,7 @@ The script does **not** create git commits or tags — those remain manual.
 
 | Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.9.1** | `load_spec(path)` — build a `ProjectSpec` for an existing project on disk, so `verify_project` can be called from outside the generator. Closes the API gap where the keyword `ProjectSpec` constructor rejects existing destinations, leaving no public way to verify a real project. New `validate_existing_destination(path)` (minimal check: directory exists and contains `Project.toml`) used by `load_spec`. `load_spec` reads `name`/`uuid`/`version`/`environments`/`scaffold` from the project on disk; unknown `[workspace].projects` entries are dropped and later flagged by `verify_project`. README: `load_spec` in Library API, new "Verifying an existing project" subsection, troubleshooting entry for `--project=<generator>`, note that AutoGit does not create an initial commit, clarified keyword-API wording for 0.9.0. Feedback from a real ThermoCalc project (cp_polynomial scenario) drove these changes. Test suite extended from 457 to 477.                              |
 | **0.9.0** | Scientific project scaffold: new `scaffold::Symbol` field in `ProjectSpec` (`:none` default, `:scientific`); new CLI `--scaffold <NAME>` flag. The `:scientific` scaffold adds `experiments/`, `data/`, and `results/` — plain project directories that are **not** Pkg environments and never appear in `[workspace].projects`. `verify_project` checks scaffold files and rejects stray scaffold directories, separately from the environment set. `scaffold` is orthogonal to `profile` and `environments` — any combination is valid. Test suite extended from 380 to 457.                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | **0.8.0** | `PROFILES` is now a read-only `ProfileRegistry`: `getindex` returns a fresh `Set{Symbol}`, iteration yields `Pair{Symbol,Set{Symbol}}`, `setindex!` / `delete!` raise `MethodError`. `RESERVED_NAMES` is now an immutable tuple. `ProjectSpec.environments` remains a mutable `Set{Symbol}` (documented as read-only; full immutability is deferred to a later breaking release) — mutating it does not leak into `PROFILES` or caller-provided sets, pinned by regression tests. Test suite extended from 362 to 380.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **0.7.1** | `verify_project` hardening: `[workspace].projects` is now checked for **exact membership** (no unknown extra entries) and **canonical order** (`test, docs, benchmarks, app`, filtered by `spec.environments`). All previously added checks — duplicates, absolute paths, `..` components, per-environment presence/absence — are kept as pre-checks with their own error messages. A set-equal-but-misordered workspace yields an `order mismatch` error; any other deviation yields a general `mismatch` error. Test suite extended from 356 to 362.                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -775,6 +820,34 @@ julia --project=. -e 'using Pkg; Pkg.instantiate()'
 
 This applies equally to `julia --project=app -m <Name>CLI`.
 
+### `JuliaProjectBootstrap` not found when calling `load_spec` / `verify_project`
+
+`load_spec` and `verify_project` belong to the `JuliaProjectBootstrap`
+package. A generated project's `Project.toml` does **not** depend on
+`JuliaProjectBootstrap` — so `julia --project=.` inside the generated
+project cannot see them. This is expected Julia behavior, not a bug.
+
+To call `load_spec` / `verify_project` on an existing project, activate
+the **generator's** project, not the project being verified. The current
+working directory can stay inside the project; only the active project
+changes:
+
+```bash
+cd /path/to/existing/project
+julia --project=/path/to/JuliaProjectBootstrap -e '
+    using JuliaProjectBootstrap
+    spec = load_spec(pwd())
+    verify_project(spec)
+    println("OK")
+'
+```
+
+The same applies to any script that calls `using JuliaProjectBootstrap`
+from outside the generator's own development environment. If you want to
+call these functions frequently, either install the generator as a Julia
+App (see [Installation](#installation)) or use a wrapper script with the
+correct `--project` flag.
+
 ### AutoGit created no `.git/` in the generated project
 
 Three cases are silent, by design:
@@ -785,6 +858,11 @@ Three cases are silent, by design:
 - `parent` is already inside an existing git worktree (e.g. generating
   `ThermoCalc/` inside a monorepo). AutoGit emits `@info` and skips, so
   no nested `.git/` is created.
+
+If `.git/` exists but `git log` is empty: this is intentional. AutoGit
+initializes the repository but does **not** create an initial commit —
+the first commit message and any pre-commit hooks are yours to control.
+Run `git add -A && git commit -m "initial"` yourself when ready.
 
 ### No `app/` directory was created
 
@@ -910,6 +988,10 @@ If you edited a generated project and broke one of these invariants,
 the error message names the exact file and condition. `verify_project`
 deliberately does **not** check for the presence of `.git/`.
 
+If you want to call `verify_project` from outside the generator, use
+`load_spec(path)` to build the spec from the project on disk — see
+[Verifying an existing project](#verifying-an-existing-project).
+
 ### Rollback of a failed `release.jl --test`
 
 `release.jl` snapshots the affected files before writing. Two rollback
@@ -947,6 +1029,7 @@ subprocess and/or run `Pkg.instantiate()`).
 | **0.7.1** ✅ | `verify_project`: exact `[workspace].projects` membership + canonical order                                                            |
 | **0.8.0** ✅ | `PROFILES` as read-only `ProfileRegistry`; `RESERVED_NAMES` as immutable tuple; aliasing regression tests                              |
 | **0.9.0** ✅ | Scientific project scaffold (`scaffold=:scientific`, `--scaffold`); `experiments/` / `data/` / `results/` as plain project directories |
+| **0.9.1** ✅ | `load_spec(path)` for verifying existing projects; README fixes from ThermoCalc feedback                                               |
 | 1.0.0        | Full scientific and engineering project generator (custom templates, cross-platform CI)                                                |
 
 ## License
