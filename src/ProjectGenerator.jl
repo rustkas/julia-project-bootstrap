@@ -45,7 +45,11 @@ end
 # NOT appear in `[workspace].projects`. `scaffold` is independent from
 # `environments`: any combination is valid.
 function create_project(spec::ProjectSpec)
-    validate_destination(spec.destination)
+validate_name(spec.name)
+    validate_profile(spec.profile)
+    validate_scaffold(spec.scaffold)
+    validate_environments(spec.environments)
+    validate_destination(spec.destination)    
     destination = spec.destination
     envs = spec.environments
     mkdir(destination)
@@ -182,6 +186,10 @@ end
 # directories are NOT Pkg environments and are not checked against
 # `[workspace].projects`.
 function verify_project(spec::ProjectSpec)
+    validate_name(spec.name)
+    validate_profile(spec.profile)
+    validate_scaffold(spec.scaffold)
+    validate_environments(spec.environments)
     destination = spec.destination
     envs = spec.environments
 
