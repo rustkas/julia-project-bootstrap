@@ -45,11 +45,11 @@ end
 # NOT appear in `[workspace].projects`. `scaffold` is independent from
 # `environments`: any combination is valid.
 function create_project(spec::ProjectSpec)
-validate_name(spec.name)
+    validate_name(spec.name)
     validate_profile(spec.profile)
     validate_scaffold(spec.scaffold)
     validate_environments(spec.environments)
-    validate_destination(spec.destination)    
+    validate_destination(spec.destination)
     destination = spec.destination
     envs = spec.environments
     mkdir(destination)
@@ -118,8 +118,8 @@ validate_name(spec.name)
         # entry for these directories.
         if spec.scaffold === :scientific
             experiments_dir = joinpath(destination, "experiments")
-            data_dir        = joinpath(destination, "data")
-            results_dir     = joinpath(destination, "results")
+            data_dir = joinpath(destination, "data")
+            results_dir = joinpath(destination, "results")
             mkpath(experiments_dir)
             mkpath(data_dir)
             mkpath(results_dir)
@@ -254,7 +254,7 @@ function verify_project(spec::ProjectSpec)
     #     listed in `[workspace].projects`.
     if spec.scaffold === :scientific
         for f in ["experiments/README.md", "data/README.md",
-                  "results/README.md", "results/.gitignore"]
+            "results/README.md", "results/.gitignore"]
             isfile(joinpath(destination, f)) || error("Missing expected file: $f")
         end
     else  # :none
@@ -391,9 +391,11 @@ function verify_project(spec::ProjectSpec)
         verify_source_entry(bench_project, "benchmarks/Project.toml", spec.name)
     end
 
-    # 11. CLI executable bit (always present).
-    cli = joinpath(destination, "bin", lowercase(spec.name))
-    (filemode(cli) & 0o111) != 0 || error("CLI is not executable")
+    # 11. CLI executable bit (Unix only; Windows has no such concept).
+    if !Sys.iswindows()
+        cli = joinpath(destination, "bin", lowercase(spec.name))
+        (filemode(cli) & 0o111) != 0 || error("CLI is not executable")
+    end
 
     # 12. app/ subproject — only if `:app in envs`.
     if :app in envs

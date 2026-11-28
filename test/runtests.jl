@@ -4,6 +4,10 @@ using UUIDs
 using JuliaProjectBootstrap
 using JuliaProjectBootstrap: parse_new_args
 
+# Helper: on Windows, a shebang script must be run via julia explicitly.
+run_cli_script(script_path::AbstractString) =
+    Sys.iswindows() ? `$(Base.julia_cmd()) $script_path` : `$script_path`
+
 @testset "JuliaProjectBootstrap" begin
 
     @testset "Project name validation" begin
@@ -680,7 +684,7 @@ using JuliaProjectBootstrap: parse_new_args
             @test isfile(joinpath(path, "app", "Project.toml"))
             @test isfile(joinpath(path, "app", "src", "ThermoCalcCLI.jl"))
 
-            @test (filemode(joinpath(path, "bin", "thermocalc")) & 0o111) != 0
+            @test Sys.iswindows() || (filemode(joinpath(path, "bin", "thermocalc")) & 0o111) != 0
 
             ci = read(joinpath(path, ".github", "workflows", "ci.yml"), String)
             @test occursin("julia-actions/setup-julia", ci)
@@ -800,7 +804,7 @@ using JuliaProjectBootstrap: parse_new_args
                 "JULIA_LOAD_PATH" => nothing,
                 "JULIA_PROJECT" => nothing,
             ) do
-                read(`$cli`, String)
+                read(run_cli_script(cli), String)
             end
             @test occursin("ThermoCalc started!", cli_out)
             @test occursin("Hello from ThermoCalc!", cli_out)
@@ -1061,8 +1065,9 @@ using JuliaProjectBootstrap: parse_new_args
             @test occursin("duplicate", err.msg)
 
             # 2. Absolute path.
+            abs_path = Sys.iswindows() ? "C:/Windows" : "/etc"
             write(proj_path, replace(original,
-                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" => "[\"test\", \"/etc\"]"))
+                "[\"test\", \"docs\", \"benchmarks\", \"app\"]" => "[\"test\", \"$abs_path\"]"))
             err = try verify_project(spec); nothing catch e; e end
             @test err isa ErrorException
             @test occursin("absolute path", err.msg)
@@ -1502,7 +1507,7 @@ using JuliaProjectBootstrap: parse_new_args
 
             cli = joinpath(path, "bin", "appbinprobe")
             out = withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
-                read(`$cli`, String)
+                read(run_cli_script(cli), String)
             end
             @test occursin("AppBinProbe started!", out)
             @test occursin("Hello from AppBinProbe!", out)
@@ -1523,7 +1528,7 @@ using JuliaProjectBootstrap: parse_new_args
 
             cli = joinpath(path, "bin", "binnoappprobe")
             out = withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
-                read(`$cli`, String)
+                read(run_cli_script(cli), String)
             end
             @test occursin("BinNoAppProbe started!", out)
             @test occursin("Hello from BinNoAppProbe!", out)
