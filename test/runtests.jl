@@ -275,11 +275,164 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 1.0.0 (T4-T5): load_spec + verify_project reject an empty workspace
+    # or a workspace missing the mandatory :test.
+    @testset "load_spec: invalid workspace" begin
+        # T4: empty [workspace].projects
+        mktempdir() do parent
+            spec = ProjectSpec("EmptyProj"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            proj_path = joinpath(path, "Project.toml")
+            proj = TOML.parsefile(proj_path)
+            proj["workspace"]["projects"] = String[]
+            open(proj_path, "w") do io; TOML.print(io, proj); end
+
+            loaded = load_spec(path)
+            @test loaded.environments == Set{Symbol}()
+            err = try verify_project(loaded); nothing catch e; e end
+            @test err isa ArgumentError
+            @test occursin("cannot be empty", err.msg)
+        end
+
+        # T5: [workspace].projects without :test
+        mktempdir() do parent
+            spec = ProjectSpec("NoTestProj"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            proj_path = joinpath(path, "Project.toml")
+            proj = TOML.parsefile(proj_path)
+            proj["workspace"]["projects"] = ["docs", "benchmarks", "app"]
+            open(proj_path, "w") do io; TOML.print(io, proj); end
+
+            loaded = load_spec(path)
+            @test loaded.environments == Set([:docs, :benchmarks, :app])
+            @test !(:test in loaded.environments)
+            err = try verify_project(loaded); nothing catch e; e end
+            @test err isa ArgumentError
+            @test occursin(":test is required", err.msg)
+        end
+    end
+
+    # 1.0.0 (T6-T7): load_spec gives a meaningful error for malformed
+    # [workspace] — not a raw MethodError.
+    @testset "load_spec: malformed workspace" begin
+        # T6: missing [workspace] entirely
+        mktempdir() do parent
+            spec = ProjectSpec("NoWsProj"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            proj_path = joinpath(path, "Project.toml")
+            proj = TOML.parsefile(proj_path)
+            delete!(proj, "workspace")
+            open(proj_path, "w") do io; TOML.print(io, proj); end
+
+            # Structural check on the original spec
+            err0 = try verify_project(spec); nothing catch e; e end
+            @test err0 isa ErrorException
+            @test occursin("[workspace]", err0.msg)
+
+            # load_spec: empty environments; verify_project raises ArgumentError
+            loaded = load_spec(path)
+            @test loaded.environments == Set{Symbol}()
+            err = try verify_project(loaded); nothing catch e; e end
+            @test err isa ArgumentError
+            @test occursin("cannot be empty", err.msg)
+        end
+
+        # T7: [workspace] with wrong type (string instead of table)
+        mktempdir() do parent
+            spec = ProjectSpec("BadWsType"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            proj_path = joinpath(path, "Project.toml")
+            proj = TOML.parsefile(proj_path)
+            proj["workspace"] = "not a table"
+            open(proj_path, "w") do io; TOML.print(io, proj); end
+
+            # load_spec must throw a meaningful error, not MethodError
+            err = try load_spec(path); nothing catch e; e end
+            @test err isa ErrorException
+            @test occursin("[workspace] must be a table", err.msg)
+
+            # verify_project on the original spec also detects it
+            err2 = try verify_project(spec); nothing catch e; e end
+            @test err2 isa ErrorException
+            @test occursin("[workspace] must be a table", err2.msg)
+        end
+    end
+
+    # 1.0.0 (T8): documents the known limitation from F12 — load_spec
+    # cannot recover :scientific scaffold after all three directories
+    # are removed, and verify_project cannot detect the loss.
+    @testset "load_spec: scaffold loss" begin
+        mktempdir() do parent
+            spec = ProjectSpec("ScafLoss"; parent=parent, initialize_git=false,
+                scaffold=:scientific)
+            path = create_project(spec)
+            @test verify_project(spec)
+
+            # Remove all three scaffold directories
+            for d in ("experiments", "data", "results")
+                rm(joinpath(path, d); recursive=true)
+            end
+
+            loaded = load_spec(path)
+            @test loaded.scaffold === :none
+            # verify_project cannot detect the loss — documents the limitation
+            @test verify_project(loaded)
+        end
+    end
+
     @testset "ProjectSpec: 0.6.0 positional constructor gone" begin
         # 0.7.0 removed `initialize_app`; the 6-arg positional form from
         # 0.6.0 raises MethodError.
         @test_throws MethodError ProjectSpec("X", "/tmp/x", v"0.1.0",
             uuid4(), true, true)
+    end
+
+    # 1.0.0 (T1-T3): the positional constructor bypasses keyword
+    # validation, but public operations re-validate name/profile/
+    # scaffold/environments. Invalid spec → ArgumentError, no filesystem
+    # side effects.
+    @testset "ProjectSpec validity gate" begin
+        mktempdir() do parent
+            # T1: empty environments via positional constructor
+            dest1 = joinpath(parent, "Bad1")
+            spec1 = ProjectSpec("Bad1", dest1, v"0.1.0", uuid4(), false,
+                :full, Set{Symbol}(), :none)
+            @test_throws ArgumentError verify_project(spec1)
+            @test_throws ArgumentError create_project(spec1)
+            @test !ispath(dest1)
+
+            # T2: :test removed after construction
+            spec2 = ProjectSpec("Bad2"; parent=parent, initialize_git=false)
+            delete!(spec2.environments, :test)
+            @test_throws ArgumentError verify_project(spec2)
+            @test_throws ArgumentError create_project(spec2)
+
+            # T3: unknown environment added after construction
+            spec3 = ProjectSpec("Bad3"; parent=parent, initialize_git=false)
+            push!(spec3.environments, :bogus)
+            @test_throws ArgumentError verify_project(spec3)
+            @test_throws ArgumentError create_project(spec3)
+
+            # Positional constructor bypassing validate_name
+            spec4 = ProjectSpec("bad name", joinpath(parent, "Bad4"),
+                v"0.1.0", uuid4(), false, :full, Set([:test]), :none)
+            @test_throws ArgumentError verify_project(spec4)
+            @test_throws ArgumentError create_project(spec4)
+
+            # Positional constructor bypassing validate_scaffold
+            spec5 = ProjectSpec("Bad5", joinpath(parent, "Bad5"),
+                v"0.1.0", uuid4(), false, :full, Set([:test]), :bogus)
+            @test_throws ArgumentError verify_project(spec5)
+            @test_throws ArgumentError create_project(spec5)
+
+            # Valid spec via positional still works end-to-end
+            destok = joinpath(parent, "Good")
+            specok = ProjectSpec("Good", destok, v"0.1.0", uuid4(), false,
+                :full, Set([:test]), :none)
+            path = create_project(specok)
+            @test isdir(path)
+            @test verify_project(specok)
+        end
     end
 
     @testset "CLI argument parsing" begin
@@ -874,6 +1027,22 @@ using JuliaProjectBootstrap: parse_new_args
         end
     end
 
+    # 1.0.0 (T13): TOML parse errors are propagated unchanged, not
+    # wrapped as ErrorException. Fixes the error taxonomy documented in
+    # README: invariant violations → ErrorException, parse/IO → raw.
+    @testset "verify_project: TOML parse error is not wrapped" begin
+        mktempdir() do parent
+            spec = ProjectSpec("TomlBroken"; parent=parent, initialize_git=false)
+            path = create_project(spec)
+            proj_path = joinpath(path, "Project.toml")
+            write(proj_path, "this is { not valid TOML ]]]\n")
+            err = try verify_project(spec); nothing catch e; e end
+            @test err !== nothing
+            @test !(err isa ErrorException)
+            @test err isa TOML.ParserError
+        end
+    end
+
     # 0.7.0 (audit 4.5): `[workspace].projects` is validated for
     # duplicates, absolute paths and `..` components — previously only
     # membership (present/absent per environment) was checked.
@@ -997,6 +1166,30 @@ using JuliaProjectBootstrap: parse_new_args
             @test occursin("experiments", err.msg)
             @test occursin("scaffold is", err.msg)
             rm(joinpath(path, "experiments"); recursive=true)
+            @test verify_project(spec)
+        end
+    end
+
+    # 1.0.0 (T9): user-added files inside scaffold directories must not
+    # break verify_project. Only the generated structure is checked.
+    @testset "verify_project: user additions do not break verify" begin
+        mktempdir() do parent
+            spec = ProjectSpec("UserAdd"; parent=parent, initialize_git=false,
+                scaffold=:scientific)
+            path = create_project(spec)
+            @test verify_project(spec)
+
+            # User files and directories
+            write(joinpath(path, "experiments", "my_script.jl"),
+                "println(\"hi\")\n")
+            write(joinpath(path, "data", "measurements.csv"), "t,v\n0,1\n")
+            mkpath(joinpath(path, "results", "output"))
+            write(joinpath(path, "results", "output", "summary.txt"), "ok\n")
+
+            @test verify_project(spec)
+
+            # Removing a user file also does not break verify
+            rm(joinpath(path, "experiments", "my_script.jl"))
             @test verify_project(spec)
         end
     end
@@ -1474,6 +1667,77 @@ using JuliaProjectBootstrap: parse_new_args
             @test occursin("profile: full", out)
             @test occursin("envs:    test, docs, benchmarks", out)
             @test occursin("scaffold: none", out)
+        end
+    end
+
+    # 1.0.0 (T12): --dry-run inside a git worktree correctly previews
+    # the "skip git init" outcome when the destination does not yet exist.
+    @testset "CLI --dry-run in git worktree" begin
+        if Sys.which("git") === nothing
+            @info "git not found in PATH; skipping CLI --dry-run in git worktree"
+        else
+            cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+            mktempdir() do parent
+                run(Cmd(["git", "init", "-q", parent]))
+                dest = joinpath(parent, "NewProject")
+
+                out = withenv("JULIA_LOAD_PATH" => nothing,
+                    "JULIA_PROJECT" => nothing) do
+                    read(`$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI new NewProject --path $parent --dry-run`, String)
+                end
+
+                @test occursin("Would create project at:", out)
+                @test occursin("NewProject", out)
+                @test occursin("inside an existing git worktree", out)
+                @test !ispath(dest)
+            end
+        end
+    end
+
+    # 1.0.0 (T10-T11): CLI exit codes are part of the contract.
+    @testset "CLI: exit codes" begin
+        cli_pkg = joinpath(@__DIR__, "..", "JuliaProjectBootstrapCLI")
+
+        function run_cli(args::Vector{String})
+            proc = withenv("JULIA_LOAD_PATH" => nothing,
+                "JULIA_PROJECT" => nothing) do
+                run(pipeline(
+                    `$(Base.julia_cmd()) --startup-file=no --project=$cli_pkg -m JuliaProjectBootstrapCLI $args`;
+                    stdout=devnull, stderr=devnull); wait=false)
+            end
+            wait(proc)
+            return proc
+        end
+
+        # --help → exit 0
+        proc = run_cli(["--help"])
+        @test proc.exitcode == 0
+
+        # --version → exit 0
+        proc = run_cli(["--version"])
+        @test proc.exitcode == 0
+
+        # Unknown command → exit 2
+        proc = run_cli(["bogus-command"])
+        @test proc.exitcode == 2
+
+        # Invalid args (unknown --scaffold) → exit 2, no directory
+        mktempdir() do parent
+            proc = run_cli(["new", "X", "--path", parent,
+                "--scaffold", "bogus"])
+            @test proc.exitcode == 2
+            @test !isdir(joinpath(parent, "X"))
+        end
+
+        # Error creating project (destination already exists) → exit 1
+        mktempdir() do parent
+            proc1 = run_cli(["new", "Dup", "--path", parent, "--no-git"])
+            @test proc1.exitcode == 0
+            @test isdir(joinpath(parent, "Dup"))
+
+            proc2 = run_cli(["new", "Dup", "--path", parent, "--no-git"])
+            @test proc2.exitcode == 1
         end
     end
 

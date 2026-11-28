@@ -115,7 +115,10 @@ function load_spec(path::AbstractString)
             error("$dest/Project.toml: \"$key\" must be a string, got $(typeof(proj[key]))")
     end
 
-    ws = get(get(proj, "workspace", Dict{String,Any}()), "projects", Any[])
+        workspace = get(proj, "workspace", Dict{String,Any}())
+    workspace isa AbstractDict ||
+        error("$dest/Project.toml [workspace] must be a table, got $(typeof(workspace))")
+    ws = get(workspace, "projects", Any[])
     ws isa AbstractVector ||
         error("$dest/Project.toml [workspace].projects must be an array, got $(typeof(ws))")
     envs = Set{Symbol}()
