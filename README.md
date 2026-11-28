@@ -2,7 +2,7 @@
 
 **Modern Julia project generator** for Julia 1.13+.
 
-**Latest release: v0.9.1** — see [Release notes](#release-notes) for details.
+**Latest release: v1.0.0** — see [Release notes](#release-notes) for details.
 
 `JuliaProjectBootstrap.jl` creates Julia projects that follow the modern
 project model: a package at the root, a `Workspace` with separate test,
@@ -593,7 +593,7 @@ cd JuliaProjectBootstrap
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The default test suite (477 tests) covers:
+The default test suite (527 tests) covers:
 
 - Name and destination validation.
 - Profile, environment, and scaffold validation (`validate_profile`,
@@ -693,14 +693,14 @@ Two opt-in tests extend the default suite:
 
 | Mode                                        | Tests   | Extra assertions                                                     |
 | ------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| default                                     | **477** | —                                                                    |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **479** | `docs/build/` created + `index.html` present                         |
-| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **479** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
-| both flags                                  | **481** | +4                                                                   |
+| default                                     | **527** | —                                                                    |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_DOCS=1`       | **529** | `docs/build/` created + `index.html` present                         |
+| `JULIA_PROJECT_BOOTSTRAP_FULL_BENCHMARKS=1` | **529** | `Benchmarking <Name>.square` printed + `BENCHMARK_COMPLETED` printed |
+| both flags                                  | **531** | +4                                                                   |
 
 > The counts assume `git` is on `PATH`. Without `git`, `Git init policy`
 > (six checks) and `CLI --no-git end-to-end` (three checks) are skipped,
-> giving **468 / 470 / 470 / 472**.
+> giving **518 / 520 / 520 / 522**.
 
 ```bash
 # Documentation build
@@ -791,6 +791,7 @@ The script does **not** create git commits or tags — those remain manual.
 
 | Version   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1.0.0** | First stable release. Public API and CLI behavior are now formally validated. `create_project` and `verify_project` reject invalid `ProjectSpec` instances (e.g., mutated `environments`, invalid names). Added cross-platform CI matrix (Linux, Windows, macOS × Julia 1.13 and latest). New test suite of 527 tests.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | **0.9.1** | `load_spec(path)` — build a `ProjectSpec` for an existing project on disk, so `verify_project` can be called from outside the generator. Closes the API gap where the keyword `ProjectSpec` constructor rejects existing destinations, leaving no public way to verify a real project. New `validate_existing_destination(path)` (minimal check: directory exists and contains `Project.toml`) used by `load_spec`. `load_spec` reads `name`/`uuid`/`version`/`environments`/`scaffold` from the project on disk; unknown `[workspace].projects` entries are dropped and later flagged by `verify_project`. README: `load_spec` in Library API, new "Verifying an existing project" subsection, troubleshooting entry for `--project=<generator>`, note that AutoGit does not create an initial commit, clarified keyword-API wording for 0.9.0. Feedback from a real ThermoCalc project (cp_polynomial scenario) drove these changes. Test suite extended from 457 to 477. Projects with an empty `[workspace].projects` or missing `:test` are also rejected by `verify_project` (ArgumentError from `validate_environments`) since v1.0.0. |
 | **0.9.0** | Scientific project scaffold: new `scaffold::Symbol` field in `ProjectSpec` (`:none` default, `:scientific`); new CLI `--scaffold <NAME>` flag. The `:scientific` scaffold adds `experiments/`, `data/`, and `results/` — plain project directories that are **not** Pkg environments and never appear in `[workspace].projects`. `verify_project` checks scaffold files and rejects stray scaffold directories, separately from the environment set. `scaffold` is orthogonal to `profile` and `environments` — any combination is valid. Test suite extended from 380 to 457.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | **0.8.0** | `PROFILES` is now a read-only `ProfileRegistry`: `getindex` returns a fresh `Set{Symbol}`, iteration yields `Pair{Symbol,Set{Symbol}}`, `setindex!` / `delete!` raise `MethodError`. `RESERVED_NAMES` is now an immutable tuple. `ProjectSpec.environments` remains a mutable `Set{Symbol}` (documented as read-only; full immutability is deferred to a later breaking release) — mutating it does not leak into `PROFILES` or caller-provided sets, pinned by regression tests. Test suite extended from 362 to 380.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -1034,7 +1035,7 @@ subprocess and/or run `Pkg.instantiate()`).
 ## Roadmap
 
 | Version      | Features                                                                                                                                      |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | --- |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | **0.1.0** ✅ | Package + Workspace + Tests + CLI                                                                                                             |
 | **0.2.0** ✅ | CLI options: `--path`, `--version`, `--dry-run`; strict `verify_project`                                                                      |
 | **0.3.0** ✅ | Documentation environment (`docs/`, Documenter.jl)                                                                                            |
@@ -1049,7 +1050,7 @@ subprocess and/or run `Pkg.instantiate()`).
 | **0.8.0** ✅ | `PROFILES` as read-only `ProfileRegistry`; `RESERVED_NAMES` as immutable tuple; aliasing regression tests                                     |
 | **0.9.0** ✅ | Scientific project scaffold (`scaffold=:scientific`, `--scaffold`); `experiments/` / `data/` / `results/` as plain project directories        |
 | **0.9.1** ✅ | `load_spec(path)` for verifying existing projects; README fixes from ThermoCalc feedback                                                      |
-| 1.0.0        | Stable public API and CLI behavior; reliable project generation and structural verification; validated Julia compatibility; cross-platform CI |     |
+| **1.0.0** ✅ | Stable public API and CLI behavior; reliable project generation and structural verification; validated Julia compatibility; cross-platform CI |
 
 ## License
 
